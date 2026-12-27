@@ -266,11 +266,9 @@ impl Hooks for BedwarsMod {
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         let mut state = lock_state();
         let uuid = event.player;
-        if state.zones.get(&uuid) == Some(&PlayerZone::Survival) {
-            if let Some(p) = host.player(uuid) {
-                storage::snapshot_and_clear_survival(host, &mut state, p);
-            }
-        }
+        // Do NOT snapshot+clear when logging out from Survival: leave the player's live Survival state
+        // intact in vanilla playerdata so reconnecting to Lobby snapshots the real state (never an empty one!)
+        // and uninstalling the mod never strips Survival items.
         state.open_menus.remove(&uuid);
         state.players.remove(&uuid);
         state.last_attacker.remove(&uuid);
