@@ -1,0 +1,321 @@
+{
+  "map_id": "autumn_garden_4x5",
+  "display_name": "秋韵园林 · Autumn Chinese Garden",
+  "mc_version": "26.4.1",
+  "data_version": 5141,
+  "license": "MIT",
+  "original_design": true,
+  "mode": "4_teams_max_5",
+  "team_count": 4,
+  "max_players_per_team": 5,
+  "center": [
+    0,
+    64,
+    0
+  ],
+  "void_y": 40,
+  "waiting_box": {
+    "pos": [
+      0,
+      114,
+      0
+    ],
+    "note": "Left empty for horizon_bedwars auto-generated glass lobby"
+  },
+  "spectator_pos": {
+    "pos": [
+      0,
+      92,
+      0
+    ],
+    "yaw": 0.0,
+    "pitch": 35.0
+  },
+  "build_bounds": {
+    "min": [
+      -100,
+      50,
+      -100
+    ],
+    "max": [
+      100,
+      100,
+      100
+    ]
+  },
+  "island_heal_radius": 18,
+  "teams": {
+    "red": {
+      "spawn": {
+        "pos": [
+          87,
+          65,
+          0
+        ],
+        "yaw": 90.0
+      },
+      "bed_foot": {
+        "pos": [
+          74,
+          65,
+          0
+        ],
+        "facing": "east"
+      },
+      "bed_head": {
+        "pos": [
+          75,
+          65,
+          0
+        ],
+        "facing": "east"
+      },
+      "iron_gen": [
+        89,
+        65,
+        0
+      ],
+      "gold_gen": [
+        90,
+        65,
+        0
+      ],
+      "item_shop": {
+        "pos": [
+          81,
+          65,
+          -7
+        ],
+        "yaw": 0.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          81,
+          65,
+          7
+        ],
+        "yaw": 180.0
+      },
+      "island_center": [
+        80,
+        65,
+        0
+      ]
+    },
+    "blue": {
+      "spawn": {
+        "pos": [
+          0,
+          65,
+          87
+        ],
+        "yaw": 180.0
+      },
+      "bed_foot": {
+        "pos": [
+          0,
+          65,
+          74
+        ],
+        "facing": "south"
+      },
+      "bed_head": {
+        "pos": [
+          0,
+          65,
+          75
+        ],
+        "facing": "south"
+      },
+      "iron_gen": [
+        0,
+        65,
+        89
+      ],
+      "gold_gen": [
+        0,
+        65,
+        90
+      ],
+      "item_shop": {
+        "pos": [
+          7,
+          65,
+          81
+        ],
+        "yaw": 90.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          -7,
+          65,
+          81
+        ],
+        "yaw": -90.0
+      },
+      "island_center": [
+        0,
+        65,
+        80
+      ]
+    },
+    "green": {
+      "spawn": {
+        "pos": [
+          -87,
+          65,
+          0
+        ],
+        "yaw": -90.0
+      },
+      "bed_foot": {
+        "pos": [
+          -74,
+          65,
+          0
+        ],
+        "facing": "west"
+      },
+      "bed_head": {
+        "pos": [
+          -75,
+          65,
+          0
+        ],
+        "facing": "west"
+      },
+      "iron_gen": [
+        -89,
+        65,
+        0
+      ],
+      "gold_gen": [
+        -90,
+        65,
+        0
+      ],
+      "item_shop": {
+        "pos": [
+          -81,
+          65,
+          7
+        ],
+        "yaw": 180.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          -81,
+          65,
+          -7
+        ],
+        "yaw": 0.0
+      },
+      "island_center": [
+        -80,
+        65,
+        0
+      ]
+    },
+    "yellow": {
+      "spawn": {
+        "pos": [
+          0,
+          65,
+          -87
+        ],
+        "yaw": 0.0
+      },
+      "bed_foot": {
+        "pos": [
+          0,
+          65,
+          -74
+        ],
+        "facing": "north"
+      },
+      "bed_head": {
+        "pos": [
+          0,
+          65,
+          -75
+        ],
+        "facing": "north"
+      },
+      "iron_gen": [
+        0,
+        65,
+        -89
+      ],
+      "gold_gen": [
+        0,
+        65,
+        -90
+      ],
+      "item_shop": {
+        "pos": [
+          -7,
+          65,
+          -81
+        ],
+        "yaw": -90.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          7,
+          65,
+          -81
+        ],
+        "yaw": 90.0
+      },
+      "island_center": [
+        0,
+        65,
+        -80
+      ]
+    }
+  },
+  "emerald_gens": [
+    [
+      14,
+      65,
+      0
+    ],
+    [
+      0,
+      65,
+      14
+    ],
+    [
+      -14,
+      65,
+      0
+    ],
+    [
+      0,
+      65,
+      -14
+    ]
+  ],
+  "diamond_islands": [
+    [
+      52,
+      65,
+      52
+    ],
+    [
+      -52,
+      65,
+      52
+    ],
+    [
+      -52,
+      65,
+      -52
+    ],
+    [
+      52,
+      65,
+      -52
+    ]
+  ]
+}

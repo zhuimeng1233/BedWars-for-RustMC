@@ -1,0 +1,19 @@
+# Build outputs & Horizon SDK symlink
+/target/
+/.horizon/
+*.dll
+*.so
+*.dylib
+*.hmod
+*.minisig
+
+# Local server / runtime data
+/test-server/
+/world/
+*.done
+arena_map.txt
+placed_blocks.txt
+
+# Python cache
+__pycache__/
+*.pyc

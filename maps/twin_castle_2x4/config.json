@@ -1,0 +1,187 @@
+{
+  "map_id": "twin_castle_2x4",
+  "display_name": "双堡走廊 · Medieval Twin Castle",
+  "mc_version": "26.4.1",
+  "data_version": 5141,
+  "license": "MIT",
+  "original_design": true,
+  "mode": "2_teams_max_4",
+  "team_count": 2,
+  "max_players_per_team": 4,
+  "center": [
+    0,
+    64,
+    0
+  ],
+  "void_y": 40,
+  "waiting_box": {
+    "pos": [
+      0,
+      114,
+      0
+    ],
+    "note": "Left empty for horizon_bedwars auto-generated glass lobby"
+  },
+  "spectator_pos": {
+    "pos": [
+      0,
+      92,
+      0
+    ],
+    "yaw": 0.0,
+    "pitch": 35.0
+  },
+  "build_bounds": {
+    "min": [
+      -32,
+      50,
+      -128
+    ],
+    "max": [
+      31,
+      100,
+      127
+    ]
+  },
+  "island_heal_radius": 16,
+  "teams": {
+    "red": {
+      "spawn": {
+        "pos": [
+          0,
+          65,
+          -82
+        ],
+        "yaw": 0.0
+      },
+      "bed_foot": {
+        "pos": [
+          0,
+          65,
+          -72
+        ],
+        "facing": "north"
+      },
+      "bed_head": {
+        "pos": [
+          0,
+          65,
+          -73
+        ],
+        "facing": "north"
+      },
+      "iron_gen": [
+        0,
+        65,
+        -84
+      ],
+      "gold_gen": [
+        0,
+        65,
+        -85
+      ],
+      "item_shop": {
+        "pos": [
+          -6,
+          65,
+          -77
+        ],
+        "yaw": -90.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          6,
+          65,
+          -77
+        ],
+        "yaw": 90.0
+      },
+      "island_center": [
+        0,
+        65,
+        -76
+      ]
+    },
+    "blue": {
+      "spawn": {
+        "pos": [
+          0,
+          65,
+          82
+        ],
+        "yaw": 180.0
+      },
+      "bed_foot": {
+        "pos": [
+          0,
+          65,
+          72
+        ],
+        "facing": "south"
+      },
+      "bed_head": {
+        "pos": [
+          0,
+          65,
+          73
+        ],
+        "facing": "south"
+      },
+      "iron_gen": [
+        0,
+        65,
+        84
+      ],
+      "gold_gen": [
+        0,
+        65,
+        85
+      ],
+      "item_shop": {
+        "pos": [
+          6,
+          65,
+          77
+        ],
+        "yaw": 90.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          -6,
+          65,
+          77
+        ],
+        "yaw": -90.0
+      },
+      "island_center": [
+        0,
+        65,
+        76
+      ]
+    }
+  },
+  "emerald_gens": [
+    [
+      0,
+      65,
+      -8
+    ],
+    [
+      0,
+      65,
+      8
+    ]
+  ],
+  "diamond_islands": [
+    [
+      -20,
+      65,
+      -38
+    ],
+    [
+      20,
+      65,
+      38
+    ]
+  ]
+}
