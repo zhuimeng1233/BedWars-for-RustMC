@@ -179,6 +179,7 @@ pub const ITEM_NAMES: &[&str] = &[
     "minecraft:blue_dye",
     "minecraft:lime_dye",
     "minecraft:yellow_dye",
+    "minecraft:gray_dye",
 ];
 
 pub const EFFECT_NAMES: &[&str] = &[

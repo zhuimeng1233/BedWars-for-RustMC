@@ -34,11 +34,14 @@
 | `/bedwars` | 进入起床战争等待室 |
 | `/bw join <red\|blue\|green\|yellow>` | 选择队伍（支持中文 `红/蓝/绿/黄`） |
 | `/bw start` | 开始对局（支持单人 + AI 对战） |
-| `/bw bots <0-3>` | 设置每个敌队的 AI 数量 |
-| `/bw maps` / `/bw map <id>` | 查看 / 在线切换内置或自定义地图 |
+| `/bw ai <on\|off>` | 开关 AI 对战（关闭后可 2 人在 4 队图纯玩家单挑） **[需 OP 4]** |
+| `/bw bots <0-3>` | 设置每队 AI 数量（`0` = 全场无 AI） **[需 OP 4]** |
+| `/bw aiteammates <on\|off>` | 开关 AI 队友（给有玩家的队伍也补充 AI） **[需 OP 4]** |
+| `/bw maps` / `/bw map <id>` | 查看地图 / 在线切换地图 **[切图需 OP 4]** |
 | `/bw shop` / `/bw upgrade` | 打开道具商店 / 队伍升级 |
-| `/bw end` / `/bw reset` | 结束 / 重置当前场地 |
-| `/bw rebuildmap` | 清空并重新导入竞技场地图 |
+| `/bw end` / `/bw reset` | 结束 / 重置当前场地 **[需 OP 4]** |
+| `/bw rebuildmap` | 清空并重新导入竞技场地图 **[需 OP 4]** |
+| `/bw breakbed <team>` | 强制摧毁指定队伍床位 **[需 OP 4]** |
 | `/bw status` | 查看人数、阶段与放置方块统计 |
 
 ## 内置地图与自定义扩展
@@ -113,6 +116,7 @@ horizon-bedwars/
   - **Rescue Platform** (`minecraft:blaze_rod`, 20 XP): spawns a temporary 5×5 rounded team stained-glass + slime-block platform under your feet (8s lifetime).
   - **Food & Regen**: food pinned at `20` with `0.0` saturation (full bar, infinite sprint, slow `4s / 0.5❤` vanilla regen only, no fast saturation regen).
   - **3D A* Steve AI bots**: `minecraft:mannequin` models with collision-grid pathfinding (no phasing through walls) and bot-vs-bot combat via `/damage`.
-- **Commands**: `/hub`, `/survival`, `/bedwars`, `/bw maps`, `/bw map <id>`, `/bw join <team>`, `/bw start`, `/bw bots <0-3>`, `/bw shop`, `/bw upgrade`, `/bw end`, `/bw reset`, `/bw rebuildmap`, `/bw status`.
+- **Commands**: `/hub`, `/survival`, `/bedwars`, `/bw maps`, `/bw join <team>`, `/bw start`, `/bw shop`, `/bw upgrade`, `/bw status`. **OP level 4 required for configuration commands**: `/bw ai <on|off>`, `/bw bots <0-3>`, `/bw aiteammates <on|off>`, `/bw map <id>`, `/bw end`, `/bw reset`, `/bw rebuildmap`, `/bw breakbed <team>` (plus Team Selector AI toggles).
+- **Note**: Disabling AI (`ai off` or `bots 0`) allows pure PvP matches, including 2-player 1v1 duels on the 4-team map (`autumn_garden_4x5`). Enabling `aiteammates on` also spawns AI teammates on human teams.
 - **Build**: `horizon-launcher native-lock . && horizon-launcher native-build . --version nightly-2026-12-25-0342a42 --server-output ./out --trust-native-code`.
 - **License**: [MIT](LICENSE).

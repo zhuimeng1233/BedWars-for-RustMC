@@ -170,6 +170,10 @@ pub fn give_spawn_kit(host: &mut dyn ServerHost, player: PlayerRef, bp: &Bedwars
     let _ = player.set_exhaustion(host, 0.0);
 }
 
+pub fn is_op4(host: &dyn ServerHost, player: PlayerRef) -> bool {
+    player.permission_level(host).unwrap_or(0) >= 4
+}
+
 pub fn join_bedwars_map(
     host: &mut dyn ServerHost,
     state: &mut ModState,
@@ -177,6 +181,16 @@ pub fn join_bedwars_map(
     map_id: &str,
 ) {
     if state.active_map_id != map_id {
+        if !is_op4(host, player) {
+            let _ = player.tell(
+                host,
+                keys::colored(
+                    "切换地图需要 OP 4 级权限！ | Requires OP level 4 to switch maps.",
+                    "red",
+                ),
+            );
+            return;
+        }
         let other_playing = state.phase == GamePhase::Running
             && state.players.keys().any(|&u| u != player.uuid());
         if other_playing {
@@ -296,9 +310,12 @@ pub fn try_start_match(host: &mut dyn ServerHost, state: &mut ModState, _starter
     state.phase = GamePhase::Countdown;
     state.phase_ticks = COUNTDOWN_TICKS;
     let teams = state.active_teams();
-    state.solo_test_mode = teams.len() <= 1 && state.bots_per_team == 0;
-    let note = if state.solo_test_mode {
-        "单人无 AI 测试模式（可随时 /bw end 或 /bw bots 1 开启 AI 敌人）"
+    let has_bots = state.ai_enabled && state.bots_per_team > 0;
+    state.solo_practice_mode = teams.len() <= 1 && !has_bots;
+    let note = if state.solo_practice_mode {
+        "单人自由练习模式 | Solo Practice（可随时 /bw end 结束，OP4 可开启 AI）"
+    } else if !has_bots {
+        "纯玩家对战已开启！ | Pure PvP match (no AI bots)!"
     } else if teams.len() <= 1 {
         "AI 敌人已就绪！摧毁敌方床并消灭全部 AI 即可获胜！"
     } else {
@@ -362,8 +379,8 @@ fn begin_running_match(host: &mut dyn ServerHost, state: &mut ModState) {
         let _ = player.subtitle(
             host,
             keys::colored(
-                if state.solo_test_mode {
-                    format!("你是 {} · 测试模式（右键村民开商店 /bw shop）", bp.team.display_zh())
+                if state.solo_practice_mode {
+                    format!("你是 {} · 自由练习（右键村民开商店 /bw shop）", bp.team.display_zh())
                 } else {
                     format!("你是 {} · 保护自家床，摧毁敌方床！", bp.team.display_zh())
                 },
@@ -430,7 +447,7 @@ pub fn reset_to_waiting(host: &mut dyn ServerHost, state: &mut ModState) {
     state.phase_ticks = 0;
     state.elapsed_ticks = 0;
     state.winner = None;
-    state.solo_test_mode = false;
+    state.solo_practice_mode = false;
     state.last_attacker.clear();
     state.teams = [
         TeamState::new(TeamColor::Red),
@@ -966,8 +983,8 @@ pub fn send_bedwars_sidebar(host: &mut dyn ServerHost, state: &ModState, player:
             None,
         ));
     }
-    if state.solo_test_mode && state.phase == GamePhase::Running {
-        lines.push(SidebarLine::new(keys::colored("[单人测试模式]", "gold"), None));
+    if state.solo_practice_mode && state.phase == GamePhase::Running {
+        lines.push(SidebarLine::new(keys::colored("[自由练习 | Practice]", "gold"), None));
     }
     lines.push(SidebarLine::new(keys::colored("/bw shop  /hub", "gray"), None));
 

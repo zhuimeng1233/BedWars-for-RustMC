@@ -232,13 +232,13 @@ pub fn spawn_bot_entity(host: &mut dyn ServerHost, state: &ModState, bot: &BotSt
 
 pub fn spawn_match_bots(host: &mut dyn ServerHost, state: &mut ModState) {
     clear_all_bots(host, state);
-    if state.bots_per_team == 0 {
+    if !state.ai_enabled || state.bots_per_team == 0 {
         return;
     }
     let human_teams: Vec<TeamColor> = state.players.values().map(|p| p.team).collect();
     let mut next_id = 1u32;
     for team in state.map_config.enabled_teams() {
-        if human_teams.contains(&team) {
+        if human_teams.contains(&team) && !state.ai_teammates {
             continue;
         }
         let Some(tc) = state.map_config.team(team) else {

@@ -210,7 +210,7 @@ fn build_hub_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Vec
         &[
             keys::colored("秋韵园林 · Autumn Chinese Garden", "gold"),
             keys::colored("4 队 × 最多 5 人 | 4 Teams × 5 Players", "gray"),
-            keys::colored("经验货币 · 搭桥蛋 · 自救平台 · 3D A* AI", "gray"),
+            keys::colored("支持 2 人无 AI 单挑 / AI 队友 (需 OP 4 调整)", "gray"),
             keys::colored(active_4, "aqua"),
         ],
     );
@@ -222,7 +222,7 @@ fn build_hub_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Vec
         &[
             keys::colored("双堡走廊 · Medieval Twin Castle (64×256)", "gold"),
             keys::colored("2 队 × 最多 4 人 | 2 Teams × 4 Players", "gray"),
-            keys::colored("经验货币 · 搭桥蛋 · 自救平台 · 3D A* AI", "gray"),
+            keys::colored("切换地图需 OP 4 | Switching map requires OP 4", "gray"),
             keys::colored(active_2, "aqua"),
         ],
     );
@@ -247,12 +247,53 @@ fn build_team_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Ve
             &[keys::colored(format!("当前玩家 | Players: {count}"), "gray")],
         );
     }
+    let ai_on_icon = if state.ai_enabled { "minecraft:lime_dye" } else { "minecraft:gray_dye" };
+    let ai_on_label = if state.ai_enabled { "开 | ON" } else { "关 | OFF" };
+    items[18] = keys::make_display_item(
+        host,
+        ai_on_icon,
+        1,
+        keys::bold(format!("AI 开关: {ai_on_label} | AI Bots"), if state.ai_enabled { "green" } else { "gray" }),
+        &[
+            keys::colored("关闭后全场纯玩家（支持 2 人 4 队单挑）", "gray"),
+            keys::colored("需要 OP 4 级权限才能修改 | Requires OP 4", "red"),
+        ],
+    );
+    items[19] = keys::make_display_item(
+        host,
+        "minecraft:iron_sword",
+        state.bots_per_team.max(1) as u32,
+        keys::bold(format!("每队 AI 数量: {} | Bots/Team", state.bots_per_team), "yellow"),
+        &[
+            keys::colored("点击循环切换 0 → 1 → 2 → 3 | Click to cycle", "gray"),
+            keys::colored("需要 OP 4 级权限才能修改 | Requires OP 4", "red"),
+        ],
+    );
+    let tm_icon = if state.ai_teammates { "minecraft:blue_dye" } else { "minecraft:gray_dye" };
+    let tm_label = if state.ai_teammates { "开 | ON" } else { "关 | OFF" };
+    items[20] = keys::make_display_item(
+        host,
+        tm_icon,
+        1,
+        keys::bold(format!("AI 队友: {tm_label} | Teammates"), if state.ai_teammates { "aqua" } else { "gray" }),
+        &[
+            keys::colored("开启后有玩家的队伍也会补充 AI 队友", "gray"),
+            keys::colored("需要 OP 4 级权限才能修改 | Requires OP 4", "red"),
+        ],
+    );
+    let summary_bots = if !state.ai_enabled || state.bots_per_team == 0 {
+        "AI: 已关闭 | OFF".to_string()
+    } else if state.ai_teammates {
+        format!("每队 {} AI (含队友) | {} bots/team (+allies)", state.bots_per_team, state.bots_per_team)
+    } else {
+        format!("每敌队 {} AI | {} bots/enemy team", state.bots_per_team, state.bots_per_team)
+    };
     items[22] = keys::make_display_item(
         host,
         "minecraft:nether_star",
         1,
         keys::bold("开始游戏 | Start Match", "gold"),
-        &[keys::colored(format!("每个敌队 AI | Bots/team: {} (/bw bots)", state.bots_per_team), "yellow")],
+        &[keys::colored(summary_bots, "yellow")],
     );
     items[26] = keys::make_display_item(
         host,
@@ -472,6 +513,36 @@ pub fn handle_menu_click(
             _ => {}
         },
         MenuKind::TeamSelector => {
+            if matches!(slot, 18 | 19 | 20) {
+                if !crate::game::is_op4(host, player) {
+                    play_buy_fail(host, player);
+                    let _ = player.tell(
+                        host,
+                        keys::colored("需要 OP 4 级权限才能修改 AI 配置！ | Requires OP level 4.", "red"),
+                    );
+                    return;
+                }
+                match slot {
+                    18 => {
+                        state.ai_enabled = !state.ai_enabled;
+                        play_buy_ok(host, player);
+                    }
+                    19 => {
+                        state.bots_per_team = (state.bots_per_team + 1) % 4;
+                        if state.bots_per_team > 0 {
+                            state.ai_enabled = true;
+                        }
+                        play_buy_ok(host, player);
+                    }
+                    20 => {
+                        state.ai_teammates = !state.ai_teammates;
+                        play_buy_ok(host, player);
+                    }
+                    _ => {}
+                }
+                open_menu(host, state, uuid, MenuKind::TeamSelector);
+                return;
+            }
             if slot == 22 {
                 host.close_menu(uuid);
                 state.open_menus.remove(&uuid);

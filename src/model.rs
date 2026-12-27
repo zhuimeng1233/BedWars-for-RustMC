@@ -570,7 +570,7 @@ pub struct ModState {
     pub phase: GamePhase,
     pub phase_ticks: u32,
     pub elapsed_ticks: u64,
-    pub solo_test_mode: bool,
+    pub solo_practice_mode: bool,
     pub winner: Option<TeamColor>,
 
     pub diamond_timer: u32,
@@ -598,6 +598,8 @@ pub struct ModState {
     pub player_records: HashMap<u128, PlayerRecord>,
     pub bots: Vec<BotState>,
     pub bots_per_team: u8,
+    pub ai_enabled: bool,
+    pub ai_teammates: bool,
     pub bot_timer: u32,
     pub bridge_eggs: Vec<BridgeEgg>,
     pub rescue_blocks: Vec<([i32; 3], u64)>,
@@ -623,7 +625,7 @@ impl Default for ModState {
             phase: GamePhase::Waiting,
             phase_ticks: 0,
             elapsed_ticks: 0,
-            solo_test_mode: false,
+            solo_practice_mode: false,
             winner: None,
             diamond_timer: 0,
             emerald_timer: 0,
@@ -652,6 +654,8 @@ impl Default for ModState {
             player_records: HashMap::new(),
             bots: Vec::new(),
             bots_per_team: 1,
+            ai_enabled: true,
+            ai_teammates: false,
             bot_timer: 0,
             bridge_eggs: Vec::new(),
             rescue_blocks: Vec::new(),
@@ -749,7 +753,7 @@ impl ModState {
     }
 
     pub fn check_winner(&self) -> Option<TeamColor> {
-        if self.solo_test_mode {
+        if self.solo_practice_mode {
             return None;
         }
         let alive = self.alive_teams();

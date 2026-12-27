@@ -366,6 +366,8 @@ impl Hooks for BedwarsMod {
             "bw leave",
             "bw status",
             "bw bots <count:integer>",
+            "bw ai <mode:word>",
+            "bw aiteammates <mode:word>",
             "bw maps",
             "bw map <id:word>",
             "bw rebuildmap",
@@ -408,6 +410,67 @@ impl Hooks for BedwarsMod {
                     "reset" => {
                         game::reset_to_waiting(host, &mut state);
                         let _ = host.commands().feedback(keys::colored("arena reset done", "green"));
+                        return Flow::Cancel;
+                    }
+                    "bots" => {
+                        let n = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::Integer(v) => Some(*v),
+                            _ => None,
+                        });
+                        if let Some(v) = n.filter(|v| (0..=3).contains(v)) {
+                            state.bots_per_team = v as u8;
+                            if v == 0 {
+                                state.ai_enabled = false;
+                            } else {
+                                state.ai_enabled = true;
+                            }
+                            let _ = host.commands().feedback(keys::colored(format!("bots_per_team={v} ai_enabled={}", state.ai_enabled), "green"));
+                        } else {
+                            let _ = host.commands().feedback(keys::colored("usage: bw bots <0-3>", "red"));
+                        }
+                        return Flow::Cancel;
+                    }
+                    "ai" => {
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
+                            Some("on" | "true" | "1") => {
+                                state.ai_enabled = true;
+                                if state.bots_per_team == 0 {
+                                    state.bots_per_team = 1;
+                                }
+                                let _ = host.commands().feedback(keys::colored(format!("ai_enabled=true bots_per_team={}", state.bots_per_team), "green"));
+                            }
+                            Some("off" | "false" | "0") => {
+                                state.ai_enabled = false;
+                                let _ = host.commands().feedback(keys::colored("ai_enabled=false", "yellow"));
+                            }
+                            _ => {
+                                let _ = host.commands().feedback(keys::colored("usage: bw ai <on|off>", "red"));
+                            }
+                        }
+                        return Flow::Cancel;
+                    }
+                    "aiteammates" => {
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
+                            Some("on" | "true" | "1") => {
+                                state.ai_teammates = true;
+                                let _ = host.commands().feedback(keys::colored("ai_teammates=true", "green"));
+                            }
+                            Some("off" | "false" | "0") => {
+                                state.ai_teammates = false;
+                                let _ = host.commands().feedback(keys::colored("ai_teammates=false", "yellow"));
+                            }
+                            _ => {
+                                let _ = host.commands().feedback(keys::colored("usage: bw aiteammates <on|off>", "red"));
+                            }
+                        }
                         return Flow::Cancel;
                     }
                     "maps" => {
@@ -478,13 +541,16 @@ impl Hooks for BedwarsMod {
                         let _ = player.tell(host, keys::colored("/survival      - 进入正常生存 (进度独立保存)", "green"));
                         let _ = player.tell(host, keys::colored("/bedwars       - 进入起床战争大厅", "red"));
                         let _ = player.tell(host, keys::colored("/bw join <红|蓝|绿|黄> - 选择队伍", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw start      - 开始游戏 (默认每队1个AI敌人)", "gold"));
-                        let _ = player.tell(host, keys::colored("/bw bots <0-3> - 设置每个敌队AI数量", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw shop       - 打开道具商店", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw upgrade    - 打开队伍升级", "aqua"));
-                        let _ = player.tell(host, keys::colored("/bw end / reset- 结束/重置场地", "gray"));
-                        let _ = player.tell(host, keys::colored("/bw breakbed <队> - 测试挖床", "gray"));
-                        let _ = player.tell(host, keys::colored("/bw status     - 查看当前状态", "gray"));
+                        let _ = player.tell(host, keys::colored("/bw start      - 开始游戏 | Start match", "gold"));
+                        let _ = player.tell(host, keys::colored("/bw ai <on|off> - 开关 AI [需 OP 4]", "yellow"));
+                        let _ = player.tell(host, keys::colored("/bw bots <0-3> - 设置每队 AI 数量 [需 OP 4]", "yellow"));
+                        let _ = player.tell(host, keys::colored("/bw aiteammates <on|off> - 开关 AI 队友 [需 OP 4]", "yellow"));
+                        let _ = player.tell(host, keys::colored("/bw maps / map <id> - 查看/切换地图 [切图需 OP 4]", "aqua"));
+                        let _ = player.tell(host, keys::colored("/bw shop       - 打开道具商店 | Item shop", "yellow"));
+                        let _ = player.tell(host, keys::colored("/bw upgrade    - 打开队伍升级 | Team upgrades", "aqua"));
+                        let _ = player.tell(host, keys::colored("/bw end / reset - 结束/重置场地 [需 OP 4]", "gray"));
+                        let _ = player.tell(host, keys::colored("/bw breakbed <队> - 强制摧毁床 [需 OP 4]", "gray"));
+                        let _ = player.tell(host, keys::colored("/bw status     - 查看当前状态 | Status", "gray"));
                     }
                     "join" => {
                         let arg = event.command.arguments.first().and_then(|a| match &a.value {
@@ -507,11 +573,19 @@ impl Hooks for BedwarsMod {
                         game::try_start_match(host, &mut state, Some(uuid));
                     }
                     "end" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
                         game::end_match(host, &mut state, None);
                     }
                     "reset" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
                         game::reset_to_waiting(host, &mut state);
-                        let _ = player.tell(host, keys::colored("已重置起床战争场地。", "green"));
+                        let _ = player.tell(host, keys::colored("已重置起床战争场地。 | Arena reset.", "green"));
                     }
                     "shop" => {
                         if state.zones.get(&uuid) == Some(&PlayerZone::Bedwars) {
@@ -531,6 +605,10 @@ impl Hooks for BedwarsMod {
                         game::leave_bedwars_to_hub(host, &mut state, player);
                     }
                     "bots" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能修改 AI 配置！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
                         let n = event.command.arguments.first().and_then(|a| match &a.value {
                             CommandArgumentValue::Integer(v) => Some(*v),
                             _ => None,
@@ -538,10 +616,66 @@ impl Hooks for BedwarsMod {
                         match n {
                             Some(v) if (0..=3).contains(&v) => {
                                 state.bots_per_team = v as u8;
-                                let _ = player.tell(host, keys::bold(format!("已设置每个敌方队伍的 AI 数量为: {v}（下局开局生效）"), "yellow"));
+                                state.ai_enabled = v > 0;
+                                let _ = player.tell(
+                                    host,
+                                    keys::bold(
+                                        format!("已设置每队 AI 数量: {v} (AI 开关: {})（下局生效） | Bots/team: {v}", if state.ai_enabled { "开" } else { "关" }),
+                                        "yellow",
+                                    ),
+                                );
                             }
                             _ => {
-                                let _ = player.tell(host, keys::colored("用法: /bw bots <0|1|2|3>", "red"));
+                                let _ = player.tell(host, keys::colored("用法: /bw bots <0|1|2|3> [需 OP 4]", "red"));
+                            }
+                        }
+                    }
+                    "ai" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能修改 AI 开关！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
+                            Some("on" | "true" | "1" | "开") => {
+                                state.ai_enabled = true;
+                                if state.bots_per_team == 0 {
+                                    state.bots_per_team = 1;
+                                }
+                                let _ = player.tell(host, keys::bold(format!("已开启 AI（每队 {} 个） | AI Bots ON ({}/team)", state.bots_per_team, state.bots_per_team), "green"));
+                            }
+                            Some("off" | "false" | "0" | "关") => {
+                                state.ai_enabled = false;
+                                let _ = player.tell(host, keys::bold("已关闭 AI（纯玩家模式） | AI Bots OFF", "yellow"));
+                            }
+                            _ => {
+                                let _ = player.tell(host, keys::colored("用法: /bw ai <on|off> [需 OP 4]", "red"));
+                            }
+                        }
+                    }
+                    "aiteammates" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能修改 AI 队友开关！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
+                            Some("on" | "true" | "1" | "开") => {
+                                state.ai_teammates = true;
+                                let _ = player.tell(host, keys::bold("已开启 AI 队友（有玩家的队伍也会补 AI） | AI Teammates ON", "aqua"));
+                            }
+                            Some("off" | "false" | "0" | "关") => {
+                                state.ai_teammates = false;
+                                let _ = player.tell(host, keys::bold("已关闭 AI 队友（仅敌方空队生成 AI） | AI Teammates OFF", "yellow"));
+                            }
+                            _ => {
+                                let _ = player.tell(host, keys::colored("用法: /bw aiteammates <on|off> [需 OP 4]", "red"));
                             }
                         }
                     }
@@ -559,6 +693,10 @@ impl Hooks for BedwarsMod {
                         );
                     }
                     "map" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能切换地图！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
                         let arg = event.command.arguments.first().and_then(|a| match &a.value {
                             CommandArgumentValue::String(s) => Some(s.as_str()),
                             _ => None,
@@ -596,6 +734,10 @@ impl Hooks for BedwarsMod {
                         }
                     }
                     "rebuildmap" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
                         let id = state.active_map_id.clone();
                         arena::clear_map_marker(host, &id);
                         state.arena_built = false;
@@ -603,6 +745,10 @@ impl Hooks for BedwarsMod {
                         let _ = player.tell(host, keys::colored("正在重新导入竞技场地图，请稍候...", "yellow"));
                     }
                     "breakbed" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
                         let arg = event.command.arguments.first().and_then(|a| match &a.value {
                             CommandArgumentValue::String(s) => Some(s.as_str()),
                             _ => None,
