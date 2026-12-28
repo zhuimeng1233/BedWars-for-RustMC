@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Horizon-26.4.1-2da44e?style=flat-square" alt="Horizon 26.4.1" />
   <img src="https://img.shields.io/badge/Mod%20API-0.2-0969da?style=flat-square" alt="Mod API 0.2" />
   <img src="https://img.shields.io/badge/Side-Server--Only-d97706?style=flat-square" alt="Server-Only" />
-  <img src="https://img.shields.io/badge/Version-0.2.0-7c3aed?style=flat-square" alt="Version 0.2.0" />
+  <img src="https://img.shields.io/badge/Version-0.2.1-7c3aed?style=flat-square" alt="Version 0.2.1" />
   <img src="https://img.shields.io/badge/Rust-2024-e34c26?style=flat-square" alt="Rust 2024" />
 </p>
 
@@ -113,13 +113,13 @@
 ## Build & Deploy
 
 Pinned target in [horizon-mod.toml](horizon-mod.toml):
-- Minecraft / Horizon: `26.4.1` (`0342a42bd8279d6d5ba4b06ef6f3271b797f5667`)
+- Minecraft / Horizon: `26.4.1` (`32847fd831fbc510add5a2596e3350a8df2d0790`)
 - Mixins: `4b21053b491513f3991272cca1898e39889de06c`
 - Content API: `0.2`
 
 ```bash
 horizon-launcher native-lock .
-horizon-launcher native-build . --version nightly-2026-12-25-0342a42 --server-output ./out --trust-native-code
+horizon-launcher native-build . --version nightly-2026-12-27-32847fd --server-output ./out --trust-native-code
 ```
 
 Deploy the exported server binaries to your standalone Horizon server directory. Vanilla Horizon `26.4.1` clients connect directly.
@@ -130,7 +130,7 @@ Deploy the exported server binaries to your standalone Horizon server directory.
 
 ```text
 horizon-bedwars/
-├── horizon-mod.toml          # Horizon mod manifest (v0.2.0)
+├── horizon-mod.toml          # Horizon mod manifest (v0.2.1)
 ├── Cargo.toml / Cargo.lock   # Rust dependencies and lockfile
 ├── LICENSE                   # MIT License
 ├── README.md / README.en.md  # Bilingual documentation (ZH / EN)
