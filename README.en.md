@@ -113,13 +113,13 @@
 ## Build & Deploy
 
 Pinned target in [horizon-mod.toml](horizon-mod.toml):
-- Minecraft / Horizon: `26.4.1` (`32847fd831fbc510add5a2596e3350a8df2d0790`)
+- Minecraft / Horizon: `26.4.1` (`0ee5716f88bfaa425dfff7755b64244b5e99f17d`)
 - Mixins: `4b21053b491513f3991272cca1898e39889de06c`
 - Content API: `0.2`
 
 ```bash
 horizon-launcher native-lock .
-horizon-launcher native-build . --version nightly-2026-12-27-32847fd --server-output ./out --trust-native-code
+horizon-launcher native-build . --version nightly-2026-12-28-0ee5716 --server-output ./out --trust-native-code
 ```
 
 Deploy the exported server binaries to your standalone Horizon server directory. Vanilla Horizon `26.4.1` clients connect directly.

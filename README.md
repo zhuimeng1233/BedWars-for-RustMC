@@ -113,13 +113,13 @@
 ## 构建与部署
 
 当前 [horizon-mod.toml](horizon-mod.toml) 固定目标版本：
-- Minecraft / Horizon：`26.4.1`（`32847fd831fbc510add5a2596e3350a8df2d0790`）
+- Minecraft / Horizon：`26.4.1`（`0ee5716f88bfaa425dfff7755b64244b5e99f17d`）
 - Mixins：`4b21053b491513f3991272cca1898e39889de06c`
 - Content API：`0.2`
 
 ```bash
 horizon-launcher native-lock .
-horizon-launcher native-build . --version nightly-2026-12-27-32847fd --server-output ./out --trust-native-code
+horizon-launcher native-build . --version nightly-2026-12-28-0ee5716 --server-output ./out --trust-native-code
 ```
 
 将输出目录中的服务端文件部署到独立 Horizon 服务端即可，客户端使用原版 Horizon `26.4.1` 直连。
