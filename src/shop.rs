@@ -1,5 +1,5 @@
 //! Chest GUI menus: Hub selector, Team selector, XP Item Shop (with Bridge Egg!), and Diamond Team Upgrades.
-use crate::game::{give_armor_set, give_tool_set};
+use crate::game::{give_armor_set, give_tool_set, make_sword_for_team, refresh_team_gear};
 use crate::keys;
 use crate::model::{MenuKind, ModState, OpenMenu, ShopTab};
 use mod_api::{ItemStack, MenuReplace, PlayerRef, ServerHost, SoundSource, Text};
@@ -122,15 +122,17 @@ fn shop_entries(tab: ShopTab) -> &'static [ShopEntry] {
             ShopEntry { slot: 25, icon: "minecraft:obsidian", count: 4, title: "黑曜石 x4", cost_xp: 64, action: ShopAction::Give("minecraft:obsidian", 4) },
         ],
         ShopTab::Melee => &[
-            ShopEntry { slot: 20, icon: "minecraft:stone_sword", count: 1, title: "石剑", cost_xp: 10, action: ShopAction::Sword("minecraft:stone_sword") },
-            ShopEntry { slot: 21, icon: "minecraft:iron_sword", count: 1, title: "铁剑", cost_xp: 28, action: ShopAction::Sword("minecraft:iron_sword") },
-            ShopEntry { slot: 22, icon: "minecraft:diamond_sword", count: 1, title: "钻石剑", cost_xp: 64, action: ShopAction::Sword("minecraft:diamond_sword") },
+            ShopEntry { slot: 19, icon: "minecraft:stone_sword", count: 1, title: "石剑", cost_xp: 10, action: ShopAction::Sword("minecraft:stone_sword") },
+            ShopEntry { slot: 20, icon: "minecraft:iron_sword", count: 1, title: "铁剑", cost_xp: 28, action: ShopAction::Sword("minecraft:iron_sword") },
+            ShopEntry { slot: 21, icon: "minecraft:diamond_sword", count: 1, title: "钻石剑", cost_xp: 64, action: ShopAction::Sword("minecraft:diamond_sword") },
+            ShopEntry { slot: 22, icon: "minecraft:netherite_sword", count: 1, title: "下界合金剑", cost_xp: 96, action: ShopAction::Sword("minecraft:netherite_sword") },
             ShopEntry { slot: 24, icon: "minecraft:stick", count: 1, title: "击退棒", cost_xp: 20, action: ShopAction::Give("minecraft:stick", 1) },
         ],
         ShopTab::Armor => &[
-            ShopEntry { slot: 20, icon: "minecraft:chainmail_boots", count: 1, title: "永久锁链护甲", cost_xp: 40, action: ShopAction::Armor(1) },
-            ShopEntry { slot: 22, icon: "minecraft:iron_boots", count: 1, title: "永久铁护甲", cost_xp: 48, action: ShopAction::Armor(2) },
-            ShopEntry { slot: 24, icon: "minecraft:diamond_boots", count: 1, title: "永久钻石护甲", cost_xp: 96, action: ShopAction::Armor(3) },
+            ShopEntry { slot: 19, icon: "minecraft:chainmail_boots", count: 1, title: "永久锁链护甲", cost_xp: 40, action: ShopAction::Armor(1) },
+            ShopEntry { slot: 21, icon: "minecraft:iron_boots", count: 1, title: "永久铁护甲", cost_xp: 48, action: ShopAction::Armor(2) },
+            ShopEntry { slot: 23, icon: "minecraft:diamond_boots", count: 1, title: "永久钻石护甲", cost_xp: 96, action: ShopAction::Armor(3) },
+            ShopEntry { slot: 25, icon: "minecraft:netherite_boots", count: 1, title: "永久下界合金护甲", cost_xp: 128, action: ShopAction::Armor(4) },
         ],
         ShopTab::Tools => &[
             ShopEntry { slot: 20, icon: "minecraft:shears", count: 1, title: "永久剪刀", cost_xp: 20, action: ShopAction::Shears },
@@ -156,6 +158,7 @@ fn shop_entries(tab: ShopTab) -> &'static [ShopEntry] {
 pub fn open_menu(host: &mut dyn ServerHost, state: &mut ModState, uuid: u128, kind: MenuKind) {
     let (rows, title, items) = match kind {
         MenuKind::HubSelector => build_hub_selector(host, state),
+        MenuKind::BedwarsMapSelector => build_bedwars_map_selector(host, state),
         MenuKind::TeamSelector => build_team_selector(host, state),
         MenuKind::ItemShop(tab) => build_item_shop(host, state, uuid, tab),
         MenuKind::UpgradeShop => build_upgrade_shop(host, state, uuid),
@@ -181,16 +184,6 @@ fn team_selector_slots(count: usize) -> &'static [usize] {
 fn build_hub_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Vec<Option<ItemStack>>) {
     let mut items = vec![None; 27];
     let bw_online = state.count_in_zone(crate::model::PlayerZone::Bedwars);
-    let active_4 = if state.active_map_id == "autumn_garden_4x5" {
-        format!("当前在线 | Online: {bw_online}")
-    } else {
-        "点击切换并进入 | Click to switch & join".into()
-    };
-    let active_2 = if state.active_map_id == "twin_castle_2x4" {
-        format!("当前在线 | Online: {bw_online}")
-    } else {
-        "点击切换并进入 | Click to switch & join".into()
-    };
     items[11] = keys::make_display_item(
         host,
         "minecraft:grass_block",
@@ -202,32 +195,78 @@ fn build_hub_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Vec
             keys::colored(format!("当前在线 | Online: {}", state.count_in_zone(crate::model::PlayerZone::Survival)), "yellow"),
         ],
     );
-    items[13] = keys::make_display_item(
+    items[15] = keys::make_display_item(
         host,
         "minecraft:red_bed",
         1,
-        keys::bold("4队伍起床战争 | 4-Team BedWars", "red"),
+        keys::bold("起床战争 | BedWars", "red"),
         &[
-            keys::colored("秋韵园林 · Autumn Chinese Garden", "gold"),
-            keys::colored("4 队 × 最多 5 人 | 4 Teams × 5 Players", "gray"),
-            keys::colored("支持 2 人无 AI 单挑 / AI 队友 (需 OP 4 调整)", "gray"),
-            keys::colored(active_4, "aqua"),
-        ],
-    );
-    items[15] = keys::make_display_item(
-        host,
-        "minecraft:blue_bed",
-        1,
-        keys::bold("2队伍起床战争 | 2-Team BedWars", "blue"),
-        &[
-            keys::colored("双堡走廊 · Medieval Twin Castle (64×256)", "gold"),
-            keys::colored("2 队 × 最多 4 人 | 2 Teams × 4 Players", "gray"),
-            keys::colored("切换地图需 OP 4 | Switching map requires OP 4", "gray"),
-            keys::colored(active_2, "aqua"),
+            keys::colored("点击选择地图（4队 / 2队 / 自定义）", "gold"),
+            keys::colored("Click to open map selector", "gray"),
+            keys::colored(format!("当前在线 | Online: {bw_online}"), "aqua"),
         ],
     );
     fill_bg(host, &mut items);
     (3, keys::bold("大厅模式选择 | Mode Selector", "gold"), items)
+}
+
+fn map_selector_slots(count: usize) -> &'static [usize] {
+    match count {
+        1 => &[13],
+        2 => &[11, 15],
+        3 => &[11, 13, 15],
+        _ => &[10, 12, 14, 16, 19, 21, 23, 25],
+    }
+}
+
+fn build_bedwars_map_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Vec<Option<ItemStack>>) {
+    let mut items = vec![None; 27];
+    let map_ids = crate::arena::list_available_maps(host);
+    let slots = map_selector_slots(map_ids.len());
+    let bw_online = state.count_in_zone(crate::model::PlayerZone::Bedwars);
+    for (i, id) in map_ids.iter().enumerate() {
+        let Some(&slot) = slots.get(i) else {
+            break;
+        };
+        let cfg = crate::arena::load_map_config_by_id(host, id);
+        let team_count = cfg.as_ref().map(|c| c.enabled_teams().len()).unwrap_or(4);
+        let max_per = cfg.as_ref().map(|c| c.max_players_per_team).unwrap_or(4);
+        let display = cfg
+            .as_ref()
+            .map(|c| c.display_name.clone())
+            .unwrap_or_else(|| id.clone());
+        let icon = match id.as_str() {
+            "autumn_garden_4x5" => "minecraft:red_bed",
+            "twin_castle_2x4" => "minecraft:blue_bed",
+            _ if team_count <= 2 => "minecraft:yellow_bed",
+            _ => "minecraft:lime_bed",
+        };
+        let status_line = if state.active_map_id == *id {
+            format!("当前加载中 · 在线: {bw_online}")
+        } else {
+            "点击切换并进入（切图需 OP 4）".to_string()
+        };
+        items[slot] = keys::make_display_item(
+            host,
+            icon,
+            1,
+            keys::bold(format!("{team_count}队伍起床战争 · {display}"), if team_count <= 2 { "blue" } else { "red" }),
+            &[
+                keys::colored(format!("地图 ID: {id}"), "gray"),
+                keys::colored(format!("{team_count} 队 × 最多 {max_per} 人"), "gold"),
+                keys::colored(status_line, "aqua"),
+            ],
+        );
+    }
+    items[26] = keys::make_display_item(
+        host,
+        "minecraft:compass",
+        1,
+        keys::bold("返回上一级 | Back", "white"),
+        &[keys::colored("返回大厅模式选择菜单", "gray")],
+    );
+    fill_bg(host, &mut items);
+    (3, keys::bold("选择起床战争地图 | Select Map", "red"), items)
 }
 
 fn build_team_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Vec<Option<ItemStack>>) {
@@ -249,11 +288,13 @@ fn build_team_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Ve
     }
     let ai_on_icon = if state.ai_enabled { "minecraft:lime_dye" } else { "minecraft:gray_dye" };
     let ai_on_label = if state.ai_enabled { "开 | ON" } else { "关 | OFF" };
+    let eff_size = state.effective_team_size();
+    let max_size = state.max_team_size();
     items[18] = keys::make_display_item(
         host,
         ai_on_icon,
         1,
-        keys::bold(format!("AI 开关: {ai_on_label} | AI Bots"), if state.ai_enabled { "green" } else { "gray" }),
+        keys::bold(format!("AI 补位开关: {ai_on_label} | AI Fill"), if state.ai_enabled { "green" } else { "gray" }),
         &[
             keys::colored("关闭后全场纯玩家（支持 2 人 4 队单挑）", "gray"),
             keys::colored("需要 OP 4 级权限才能修改 | Requires OP 4", "red"),
@@ -262,31 +303,33 @@ fn build_team_selector(host: &dyn ServerHost, state: &ModState) -> (u8, Text, Ve
     items[19] = keys::make_display_item(
         host,
         "minecraft:iron_sword",
-        state.bots_per_team.max(1) as u32,
-        keys::bold(format!("每队 AI 数量: {} | Bots/Team", state.bots_per_team), "yellow"),
+        eff_size as u32,
+        keys::bold(format!("队伍人数: {eff_size}/{max_size} (不够补 AI) | Team Size"), "yellow"),
         &[
-            keys::colored("点击循环切换 0 → 1 → 2 → 3 | Click to cycle", "gray"),
+            keys::colored("真人不够目标人数时，自动用 AI 补齐到该人数", "gray"),
+            keys::colored(format!("例：设 2 人且有 1 真人 → 补 1 个 AI"), "aqua"),
             keys::colored("需要 OP 4 级权限才能修改 | Requires OP 4", "red"),
         ],
     );
-    let tm_icon = if state.ai_teammates { "minecraft:blue_dye" } else { "minecraft:gray_dye" };
-    let tm_label = if state.ai_teammates { "开 | ON" } else { "关 | OFF" };
+    let tm_icon = if state.fill_player_team { "minecraft:blue_dye" } else { "minecraft:gray_dye" };
+    let tm_label = if state.fill_player_team { "开 | ON" } else { "关 | OFF" };
     items[20] = keys::make_display_item(
         host,
         tm_icon,
         1,
-        keys::bold(format!("AI 队友: {tm_label} | Teammates"), if state.ai_teammates { "aqua" } else { "gray" }),
+        keys::bold(format!("己方队伍补 AI: {tm_label} | Fill Own Team"), if state.fill_player_team { "aqua" } else { "gray" }),
         &[
-            keys::colored("开启后有玩家的队伍也会补充 AI 队友", "gray"),
+            keys::colored("开：己方也补 AI 至目标人数（不够补差额）", "gray"),
+            keys::colored("关：仅敌方空队补 AI 至目标人数", "gray"),
             keys::colored("需要 OP 4 级权限才能修改 | Requires OP 4", "red"),
         ],
     );
-    let summary_bots = if !state.ai_enabled || state.bots_per_team == 0 {
-        "AI: 已关闭 | OFF".to_string()
-    } else if state.ai_teammates {
-        format!("每队 {} AI (含队友) | {} bots/team (+allies)", state.bots_per_team, state.bots_per_team)
+    let summary_bots = if !state.ai_enabled {
+        "AI 补位: 已关闭（纯玩家）".to_string()
+    } else if state.fill_player_team {
+        format!("每队目标 {eff_size} 人（含己方，不够补 AI）")
     } else {
-        format!("每敌队 {} AI | {} bots/enemy team", state.bots_per_team, state.bots_per_team)
+        format!("敌队目标 {eff_size} 人（己方不补 AI）")
     };
     items[22] = keys::make_display_item(
         host,
@@ -410,13 +453,21 @@ fn build_upgrade_shop(
         .map(|p| state.team_state(p.team).upgrades)
         .unwrap_or_default();
 
-    let sharp_cost = if up.sharpness == 0 { "4 钻石" } else { "已满级" };
+    let sharp_costs = [4, 8];
+    let sharp_cost = if (up.sharpness as usize) < sharp_costs.len() {
+        format!("{} 钻石", sharp_costs[up.sharpness as usize])
+    } else {
+        "已满级".into()
+    };
     items[10] = keys::make_display_item(
         host,
         "minecraft:iron_sword",
         1,
-        keys::bold(format!("锋利强化 ({}/1)", up.sharpness), "aqua"),
-        &[keys::colored("全队近战攻击 +1.25 伤害", "gray"), keys::colored(format!("价格: {sharp_cost}"), "aqua")],
+        keys::bold(format!("锋利附魔 ({}/2)", up.sharpness), "aqua"),
+        &[
+            keys::colored("全队武器真实附魔锋利 I / II（含下界合金剑）", "gray"),
+            keys::colored(format!("价格: {sharp_cost}"), "aqua"),
+        ],
     );
 
     let prot_costs = [2, 4, 8, 16];
@@ -429,8 +480,11 @@ fn build_upgrade_shop(
         host,
         "minecraft:iron_chestplate",
         1,
-        keys::bold(format!("强化护甲 ({}/4)", up.protection), "aqua"),
-        &[keys::colored("全队每级减伤 4%", "gray"), keys::colored(format!("价格: {prot_cost}"), "aqua")],
+        keys::bold(format!("保护附魔 ({}/4)", up.protection), "aqua"),
+        &[
+            keys::colored("全队护甲真实附魔保护 I / II / III / IV", "gray"),
+            keys::colored(format!("价格: {prot_cost}"), "aqua"),
+        ],
     );
 
     let haste_costs = [2, 4];
@@ -500,18 +554,25 @@ pub fn handle_menu_click(
                 state.open_menus.remove(&uuid);
                 crate::hub::send_to_survival(host, state, player);
             }
-            13 => {
-                host.close_menu(uuid);
-                state.open_menus.remove(&uuid);
-                crate::game::join_bedwars_map(host, state, player, "autumn_garden_4x5");
-            }
             15 => {
-                host.close_menu(uuid);
-                state.open_menus.remove(&uuid);
-                crate::game::join_bedwars_map(host, state, player, "twin_castle_2x4");
+                open_menu(host, state, uuid, MenuKind::BedwarsMapSelector);
             }
             _ => {}
         },
+        MenuKind::BedwarsMapSelector => {
+            if slot == 26 {
+                open_menu(host, state, uuid, MenuKind::HubSelector);
+                return;
+            }
+            let map_ids = crate::arena::list_available_maps(host);
+            let slots = map_selector_slots(map_ids.len());
+            if let Some(pos) = slots.iter().position(|&s| s == slot) {
+                let target_id = map_ids[pos].clone();
+                host.close_menu(uuid);
+                state.open_menus.remove(&uuid);
+                crate::game::join_bedwars_map(host, state, player, &target_id);
+            }
+        }
         MenuKind::TeamSelector => {
             if matches!(slot, 18 | 19 | 20) {
                 if !crate::game::is_op4(host, player) {
@@ -528,14 +589,12 @@ pub fn handle_menu_click(
                         play_buy_ok(host, player);
                     }
                     19 => {
-                        state.bots_per_team = (state.bots_per_team + 1) % 4;
-                        if state.bots_per_team > 0 {
-                            state.ai_enabled = true;
-                        }
+                        let max_sz = state.max_team_size();
+                        state.team_size = if state.team_size >= max_sz { 1 } else { state.team_size + 1 };
                         play_buy_ok(host, player);
                     }
                     20 => {
-                        state.ai_teammates = !state.ai_teammates;
+                        state.fill_player_team = !state.fill_player_team;
                         play_buy_ok(host, player);
                     }
                     _ => {}
@@ -634,7 +693,12 @@ fn buy_item(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef, 
                 let _ = player.tell(host, keys::colored(format!("经验不足！需要 {} 经验。", entry.cost_xp), "red"));
                 return;
             }
-            if let Some(st) = keys::make_item(host, id, count) {
+            let stack = if id == "minecraft:bow" {
+                keys::make_equipment(host, id, None, &[])
+            } else {
+                keys::make_item(host, id, count)
+            };
+            if let Some(st) = stack {
                 give_or_notify(host, player, st);
             }
             play_buy_ok(host, player);
@@ -681,12 +745,13 @@ fn buy_item(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef, 
             }
             if let Some(slots) = player.inventory_slots(host) {
                 for (slot, stack) in slots {
-                    if stack.item().id(host) == "minecraft:wooden_sword" {
+                    if stack.item().id(host).ends_with("_sword") {
                         let _ = player.set_inventory_slot(host, slot, None);
                     }
                 }
             }
-            if let Some(st) = keys::make_item(host, id, 1) {
+            let sharp = state.team_state(team).upgrades.sharpness;
+            if let Some(st) = make_sword_for_team(host, id, sharp) {
                 give_or_notify(host, player, st);
             }
             play_buy_ok(host, player);
@@ -706,7 +771,8 @@ fn buy_item(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef, 
             if let Some(p) = state.players.get_mut(&uuid) {
                 p.armor_tier = tier;
             }
-            give_armor_set(host, player, team, tier);
+            let prot = state.team_state(team).upgrades.protection;
+            give_armor_set(host, player, team, tier, prot);
             play_buy_ok(host, player);
             let _ = player.tell(host, keys::bold("永久护甲升级成功！", "green"));
         }
@@ -724,7 +790,7 @@ fn buy_item(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef, 
             if let Some(p) = state.players.get_mut(&uuid) {
                 p.has_shears = true;
             }
-            if let Some(st) = keys::make_item(host, "minecraft:shears", 1) {
+            if let Some(st) = keys::make_equipment(host, "minecraft:shears", None, &[]) {
                 give_or_notify(host, player, st);
             }
             play_buy_ok(host, player);
@@ -779,18 +845,21 @@ fn buy_upgrade(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRe
     };
     let up = state.team_state(team).upgrades;
 
-    let label = match slot {
+    let (label, refresh_gear) = match slot {
         10 => {
-            if up.sharpness >= 1 {
+            let costs = [4u32, 8];
+            if (up.sharpness as usize) >= costs.len() {
                 return;
             }
-            if !consume_item(host, player, "minecraft:diamond", 4) {
+            let cost = costs[up.sharpness as usize];
+            if !consume_item(host, player, "minecraft:diamond", cost) {
                 play_buy_fail(host, player);
-                let _ = player.tell(host, keys::colored("需要 4 颗钻石！", "red"));
+                let _ = player.tell(host, keys::colored(format!("需要 {cost} 颗钻石！"), "red"));
                 return;
             }
-            state.team_state_mut(team).upgrades.sharpness = 1;
-            "锋利强化 I"
+            let next = up.sharpness + 1;
+            state.team_state_mut(team).upgrades.sharpness = next;
+            (if next == 1 { "锋利附魔 I" } else { "锋利附魔 II" }, true)
         }
         11 => {
             let costs = [2u32, 4, 8, 16];
@@ -803,8 +872,9 @@ fn buy_upgrade(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRe
                 let _ = player.tell(host, keys::colored(format!("需要 {cost} 颗钻石！"), "red"));
                 return;
             }
-            state.team_state_mut(team).upgrades.protection += 1;
-            "强化护甲"
+            let next = up.protection + 1;
+            state.team_state_mut(team).upgrades.protection = next;
+            (match next { 1 => "保护附魔 I", 2 => "保护附魔 II", 3 => "保护附魔 III", _ => "保护附魔 IV" }, true)
         }
         12 => {
             let costs = [2u32, 4];
@@ -818,7 +888,7 @@ fn buy_upgrade(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRe
                 return;
             }
             state.team_state_mut(team).upgrades.haste += 1;
-            "急迫挖掘"
+            ("急迫挖掘", false)
         }
         14 => {
             let costs = [2u32, 4, 6, 8];
@@ -828,11 +898,11 @@ fn buy_upgrade(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRe
             let cost = costs[up.forge as usize];
             if !consume_item(host, player, "minecraft:diamond", cost) {
                 play_buy_fail(host, player);
-                let _ = player.tell(host, keys::colored(format!("需要 {cost} 经验/钻石！").replace("经验/", ""), "red"));
+                let _ = player.tell(host, keys::colored(format!("需要 {cost} 颗钻石！"), "red"));
                 return;
             }
             state.team_state_mut(team).upgrades.forge += 1;
-            "熔炉加速"
+            ("熔炉加速", false)
         }
         16 => {
             if up.heal_pool {
@@ -844,10 +914,14 @@ fn buy_upgrade(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRe
                 return;
             }
             state.team_state_mut(team).upgrades.heal_pool = true;
-            "治愈光环"
+            ("治愈光环", false)
         }
         _ => return,
     };
+
+    if refresh_gear {
+        refresh_team_gear(host, state, team);
+    }
 
     play_buy_ok(host, player);
     let msg = keys::bold(format!("{} 购买了队伍升级: {label}！", team.display_zh()), "aqua");

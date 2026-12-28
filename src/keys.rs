@@ -131,6 +131,7 @@ pub const ITEM_NAMES: &[&str] = &[
     "minecraft:stone_sword",
     "minecraft:iron_sword",
     "minecraft:diamond_sword",
+    "minecraft:netherite_sword",
     "minecraft:stick",
     // Armor
     "minecraft:leather_helmet",
@@ -143,6 +144,10 @@ pub const ITEM_NAMES: &[&str] = &[
     "minecraft:iron_boots",
     "minecraft:diamond_leggings",
     "minecraft:diamond_boots",
+    "minecraft:netherite_leggings",
+    "minecraft:netherite_boots",
+    "minecraft:diamond_chestplate",
+    "minecraft:netherite_chestplate",
     // Tools
     "minecraft:shears",
     "minecraft:wooden_pickaxe",
@@ -228,6 +233,44 @@ pub fn block_state(host: &dyn ServerHost, name: &str) -> Option<BlockState> {
 pub fn make_item(_host: &dyn ServerHost, id: &str, count: u32) -> Option<ItemStack> {
     let key = item_key(id)?;
     ItemStack::new(key, count)
+}
+
+pub fn team_dyed_rgb(team: crate::model::TeamColor) -> i32 {
+    match team {
+        crate::model::TeamColor::Red => 0xD93838,
+        crate::model::TeamColor::Blue => 0x3A6EE8,
+        crate::model::TeamColor::Green => 0x4BBF3E,
+        crate::model::TeamColor::Yellow => 0xE8C82E,
+    }
+}
+
+/// Builds an unbreakable BedWars weapon/armor/tool stack using Minecraft 26.4.1 SNBT data components,
+/// optionally dyed (`minecraft:dyed_color`) and enchanted (`minecraft:enchantments`).
+/// Falls back cleanly to a plain item if SNBT parsing rejects anything, logging a warning.
+pub fn make_equipment(
+    host: &dyn ServerHost,
+    id: &str,
+    dyed_rgb: Option<i32>,
+    enchants: &[(&str, u8)],
+) -> Option<ItemStack> {
+    let mut comps: Vec<String> = vec!["\"minecraft:unbreakable\":{}".to_string()];
+    if let Some(rgb) = dyed_rgb {
+        comps.push(format!("\"minecraft:dyed_color\":{rgb}"));
+    }
+    let active_enchants: Vec<String> = enchants
+        .iter()
+        .filter(|(_, lvl)| *lvl > 0)
+        .map(|(eid, lvl)| format!("\"{eid}\":{lvl}"))
+        .collect();
+    if !active_enchants.is_empty() {
+        comps.push(format!("\"minecraft:enchantments\":{{{}}}", active_enchants.join(",")));
+    }
+    let snbt = format!("{{id:\"{id}\",count:1,components:{{{}}}}}", comps.join(","));
+    if let Some(stack) = host.item_from_snbt(&snbt) {
+        return Some(stack);
+    }
+    log::warn!("horizon_bedwars: item_from_snbt failed for {snbt}, falling back to plain {id}");
+    make_item(host, id, 1)
 }
 
 pub fn make_display_item(

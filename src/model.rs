@@ -13,19 +13,180 @@ pub const END: &str = "minecraft:the_end";
 
 pub const LOBBY_SPAWN: [f64; 3] = [0.5, 65.0, 0.5];
 pub const LOBBY_SPAWN_ROT: [f32; 2] = [180.0, 0.0]; // face North toward BedWars gate
+#[allow(dead_code)]
 pub const LOBBY_VOID_Y: f64 = 42.0;
 
+pub const DEFAULT_HUB_ID: &str = "default_hub";
 pub const RESPAWN_TICKS: u32 = 100; // 5 seconds
 pub const COUNTDOWN_TICKS: u32 = 100; // 5 seconds countdown once started
 pub const END_TICKS: u32 = 140; // 7 seconds victory celebration
 pub const ATTACKER_MEMORY_TICKS: u64 = 200; // 10 seconds void/kill attribution
 
-/// Hub NPC positions in `horizon_bedwars:lobby`.
-pub const LOBBY_NPC_BEDWARS: [f64; 3] = [0.5, 65.0, -7.5];
-pub const LOBBY_NPC_SURVIVAL: [f64; 3] = [0.5, 65.0, 8.5];
-
 /// Built-in default BedWars map ID (both MIT maps are embedded directly in the mod!).
 pub const DEFAULT_MAP_ID: &str = "autumn_garden_4x5";
+
+/// Time-based base generator escalation config (multiplies WITH diamond Forge upgrades!).
+/// Default: starts at 10:00 (12000 ticks), steps every 5:00 (6000 ticks), caps at 20:00 (24000 ticks),
+/// adding +0.5x base rate per tier -> 1.0x -> 1.5x -> 2.0x -> 2.5x.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GenScaleConfig {
+    #[serde(default = "default_gen_start_ticks")]
+    pub start_ticks: u64,
+    #[serde(default = "default_gen_step_ticks")]
+    pub step_ticks: u64,
+    #[serde(default = "default_gen_max_ticks")]
+    pub max_ticks: u64,
+    #[serde(default = "default_gen_step_bonus")]
+    pub step_bonus: f64,
+}
+
+fn default_gen_start_ticks() -> u64 {
+    12_000 // 10 min
+}
+fn default_gen_step_ticks() -> u64 {
+    6_000 // 5 min
+}
+fn default_gen_max_ticks() -> u64 {
+    24_000 // 20 min
+}
+fn default_gen_step_bonus() -> f64 {
+    0.5
+}
+
+impl Default for GenScaleConfig {
+    fn default() -> Self {
+        Self {
+            start_ticks: default_gen_start_ticks(),
+            step_ticks: default_gen_step_ticks(),
+            max_ticks: default_gen_max_ticks(),
+            step_bonus: default_gen_step_bonus(),
+        }
+    }
+}
+
+impl GenScaleConfig {
+    pub fn tier(&self, elapsed_ticks: u64) -> u32 {
+        if self.step_ticks == 0 || elapsed_ticks < self.start_ticks {
+            return 0;
+        }
+        let capped = elapsed_ticks.min(self.max_ticks.max(self.start_ticks));
+        (((capped - self.start_ticks) / self.step_ticks) + 1) as u32
+    }
+
+    pub fn multiplier(&self, elapsed_ticks: u64) -> f64 {
+        1.0 + (self.tier(elapsed_ticks) as f64) * self.step_bonus.max(0.0)
+    }
+
+    pub fn max_tier(&self) -> u32 {
+        if self.step_ticks == 0 || self.max_ticks < self.start_ticks {
+            return 0;
+        }
+        (((self.max_ticks - self.start_ticks) / self.step_ticks) + 1) as u32
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChestCfg {
+    pub pos: [i32; 3],
+    #[serde(default = "default_north")]
+    pub facing: String,
+}
+
+fn default_north() -> String {
+    "north".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HubSpawnCfg {
+    pub pos: [f64; 3],
+    #[serde(default)]
+    pub yaw: f32,
+    #[serde(default)]
+    pub pitch: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HubNpcCfg {
+    pub kind: String, // "bedwars" | "survival" | "maps"
+    pub tag: String,
+    pub pos: [f64; 3],
+    #[serde(default)]
+    pub yaw: f32,
+    pub label: String,
+    #[serde(default = "default_white")]
+    pub color: String,
+}
+
+fn default_white() -> String {
+    "white".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HubShowcaseSlot {
+    pub stat: String, // "wins" | "kills" | "beds"
+    pub title: String,
+    #[serde(default = "default_gold")]
+    pub color: String,
+    pub pos: [f64; 3],
+    #[serde(default)]
+    pub yaw: f32,
+    pub board_pos: [f64; 3],
+}
+
+fn default_gold() -> String {
+    "gold".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HubConfig {
+    pub hub_id: String,
+    pub display_name: String,
+    pub spawn: HubSpawnCfg,
+    #[serde(default = "default_hub_void_y")]
+    pub void_y: f64,
+    pub build_bounds: BoundsCfg,
+    #[serde(default)]
+    pub npcs: Vec<HubNpcCfg>,
+    #[serde(default)]
+    pub showcase_slots: Vec<HubShowcaseSlot>,
+}
+
+fn default_hub_void_y() -> f64 {
+    42.0
+}
+
+impl HubConfig {
+    pub fn embedded(hub_id: &str) -> Option<Self> {
+        let raw = match hub_id {
+            DEFAULT_HUB_ID => crate::builtin_hub::DEFAULT_HUB_CONFIG,
+            _ => return None,
+        };
+        serde_json::from_str(raw).ok()
+    }
+
+    pub fn default_hub() -> Self {
+        Self::embedded(DEFAULT_HUB_ID).expect("valid embedded default_hub config.json")
+    }
+
+    pub fn spawn_pos(&self) -> ([f64; 3], [f32; 2]) {
+        (self.spawn.pos, [self.spawn.yaw, self.spawn.pitch])
+    }
+
+    pub fn aligned_clear_bounds(&self) -> ([i32; 3], [i32; 3]) {
+        let floor_to_32 = |v: i32| v.div_euclid(32) * 32;
+        let min_x = floor_to_32(self.build_bounds.min[0]);
+        let min_z = floor_to_32(self.build_bounds.min[2]);
+        let max_x = floor_to_32(self.build_bounds.max[0] + 31) - 1;
+        let max_z = floor_to_32(self.build_bounds.max[2] + 31) - 1;
+        ([min_x, self.build_bounds.min[1], min_z], [max_x, self.build_bounds.max[1], max_z])
+    }
+
+    pub fn entity_radius(&self) -> i32 {
+        let dx = self.build_bounds.min[0].abs().max(self.build_bounds.max[0].abs()) as f64;
+        let dz = self.build_bounds.min[2].abs().max(self.build_bounds.max[2].abs()) as f64;
+        ((dx * dx + dz * dz).sqrt().ceil() as i32) + 64
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PosOnly {
@@ -61,6 +222,10 @@ pub struct TeamMapConfig {
     pub item_shop: PosYaw,
     pub upgrade_shop: PosYaw,
     pub island_center: [i32; 3],
+    #[serde(default)]
+    pub team_chest: Option<ChestCfg>,
+    #[serde(default)]
+    pub ender_chest: Option<ChestCfg>,
 }
 
 impl TeamMapConfig {
@@ -110,12 +275,28 @@ impl TeamMapConfig {
         let dz = pos[2] - (self.island_center[2] as f64 + 0.5);
         dx * dx + dz * dz <= radius * radius && (pos[1] - self.island_center[1] as f64).abs() < 16.0
     }
+
+    pub fn resolved_team_chest(&self) -> ChestCfg {
+        self.team_chest.clone().unwrap_or_else(|| ChestCfg {
+            pos: [self.item_shop.pos[0], self.item_shop.pos[1], self.item_shop.pos[2] + 1],
+            facing: "north".to_string(),
+        })
+    }
+
+    pub fn resolved_ender_chest(&self) -> ChestCfg {
+        self.ender_chest.clone().unwrap_or_else(|| ChestCfg {
+            pos: [self.upgrade_shop.pos[0], self.upgrade_shop.pos[1], self.upgrade_shop.pos[2] + 1],
+            facing: "north".to_string(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MapConfig {
     pub map_id: String,
     pub display_name: String,
+    #[serde(default = "default_max_players")]
+    pub max_players_per_team: u8,
     pub center: [i32; 3],
     pub void_y: f64,
     pub waiting_box: PosOnly,
@@ -127,11 +308,17 @@ pub struct MapConfig {
     pub build_diamond_shrines: bool,
     #[serde(default = "default_astar_nodes")]
     pub astar_max_nodes: usize,
+    #[serde(default)]
+    pub gen_scaling: GenScaleConfig,
     pub teams: HashMap<String, TeamMapConfig>,
     #[serde(default)]
     pub emerald_gens: Vec<[i32; 3]>,
     #[serde(default)]
     pub diamond_islands: Vec<[i32; 3]>,
+}
+
+fn default_max_players() -> u8 {
+    4
 }
 
 fn default_heal_radius() -> f64 {
@@ -439,19 +626,35 @@ impl BedwarsPlayer {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotRole {
+    Balanced,
+    Rusher,
+    Defender,
+    Collector,
+}
+
 #[derive(Clone, Debug)]
 pub struct BotState {
     pub tag: String,
     pub name: String,
     pub team: TeamColor,
+    pub role: BotRole,
+    pub entity_id: Option<u32>,
+    pub last_attacker: Option<(u128, u64)>,
     pub eliminated: bool,
     pub respawn_ticks: u32,
     pub pos: [f64; 3],
     pub bed_mine_ticks: u32,
+    pub wall_break_ticks: u32,
     pub tier: u8,
+    pub armor_tier: u8,
     pub alive_entity: bool,
     pub last_warn_tick: u64,
     pub attack_cooldown: u32,
+    pub bow_cooldown: u32,
+    pub strafe_sign: f64,
+    pub hit_count: u32,
     pub path: Vec<[i32; 3]>,
     pub path_cooldown: u32,
     pub stuck_ticks: u32,
@@ -465,6 +668,7 @@ pub struct BridgeEgg {
     pub vel: [f64; 3],
     pub age: u32,
     pub max_age: u32,
+    pub left_launch: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -484,6 +688,7 @@ pub enum NpcKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuKind {
     HubSelector,
+    BedwarsMapSelector,
     TeamSelector,
     ItemShop(ShopTab),
     UpgradeShop,
@@ -555,6 +760,14 @@ pub struct ModState {
     pub arena_open: bool,
     pub arena_built: bool,
     pub building_world: bool,
+    pub hub_config: HubConfig,
+    pub active_hub_id: String,
+    pub hub_config_loaded: bool,
+    pub hub_prev_clear_bounds: Option<([i32; 3], [i32; 3])>,
+    pub hub_import_lines: Vec<String>,
+    pub hub_import_cursor: usize,
+    pub hub_import_active: bool,
+    pub hub_import_last_pct: u32,
     pub map_config: MapConfig,
     pub active_map_id: String,
     pub prev_clear_bounds: Option<([i32; 3], [i32; 3])>,
@@ -575,9 +788,13 @@ pub struct ModState {
 
     pub diamond_timer: u32,
     pub emerald_timer: u32,
+    pub last_gen_tier: u32,
+    pub gen_scaling_override: Option<GenScaleConfig>,
     pub heal_pool_timer: u32,
     pub sidebar_timer: u32,
     pub xp_timer: u32,
+    pub npc_drift_timer: u32,
+    pub showcase_refresh_needed: bool,
     pub fireball_cooldown: HashMap<u128, u64>,
     pub egg_cooldown: HashMap<u128, u64>,
     pub rescue_cooldown: HashMap<u128, u64>,
@@ -597,9 +814,9 @@ pub struct ModState {
     pub pending_actions: Vec<PendingAction>,
     pub player_records: HashMap<u128, PlayerRecord>,
     pub bots: Vec<BotState>,
-    pub bots_per_team: u8,
+    pub team_size: u8,
     pub ai_enabled: bool,
-    pub ai_teammates: bool,
+    pub fill_player_team: bool,
     pub bot_timer: u32,
     pub bridge_eggs: Vec<BridgeEgg>,
     pub rescue_blocks: Vec<([i32; 3], u64)>,
@@ -613,6 +830,14 @@ impl Default for ModState {
             arena_open: false,
             arena_built: false,
             building_world: false,
+            hub_config: HubConfig::default_hub(),
+            active_hub_id: DEFAULT_HUB_ID.to_string(),
+            hub_config_loaded: false,
+            hub_prev_clear_bounds: None,
+            hub_import_lines: Vec::new(),
+            hub_import_cursor: 0,
+            hub_import_active: false,
+            hub_import_last_pct: 0,
             map_config: MapConfig::default_map(),
             active_map_id: DEFAULT_MAP_ID.to_string(),
             prev_clear_bounds: None,
@@ -629,9 +854,13 @@ impl Default for ModState {
             winner: None,
             diamond_timer: 0,
             emerald_timer: 0,
+            last_gen_tier: 0,
+            gen_scaling_override: None,
             heal_pool_timer: 0,
             sidebar_timer: 0,
             xp_timer: 0,
+            npc_drift_timer: 0,
+            showcase_refresh_needed: true,
             fireball_cooldown: HashMap::new(),
             egg_cooldown: HashMap::new(),
             rescue_cooldown: HashMap::new(),
@@ -653,9 +882,9 @@ impl Default for ModState {
             pending_actions: Vec::new(),
             player_records: HashMap::new(),
             bots: Vec::new(),
-            bots_per_team: 1,
+            team_size: 2,
             ai_enabled: true,
-            ai_teammates: false,
+            fill_player_team: false,
             bot_timer: 0,
             bridge_eggs: Vec::new(),
             rescue_blocks: Vec::new(),
@@ -732,24 +961,45 @@ impl ModState {
         best
     }
 
+    pub fn active_gen_scaling(&self) -> &GenScaleConfig {
+        self.gen_scaling_override.as_ref().unwrap_or(&self.map_config.gen_scaling)
+    }
+
+    pub fn gen_base_tier(&self) -> u32 {
+        self.active_gen_scaling().tier(self.elapsed_ticks)
+    }
+
+    pub fn gen_base_multiplier(&self) -> f64 {
+        self.active_gen_scaling().multiplier(self.elapsed_ticks)
+    }
+
     pub fn diamond_interval_ticks(&self) -> u32 {
-        if self.elapsed_ticks >= 9600 {
-            240
-        } else if self.elapsed_ticks >= 4800 {
-            360
-        } else {
-            500
-        }
+        let base = 500.0;
+        ((base / self.gen_base_multiplier()).round() as u32).max(40)
     }
 
     pub fn emerald_interval_ticks(&self) -> u32 {
-        if self.elapsed_ticks >= 9600 {
-            400
-        } else if self.elapsed_ticks >= 4800 {
-            560
-        } else {
-            800
+        let base = 800.0;
+        ((base / self.gen_base_multiplier()).round() as u32).max(60)
+    }
+
+    pub fn team_of_chest(&self, pos: [i32; 3]) -> Option<TeamColor> {
+        for t in self.map_config.enabled_teams() {
+            if let Some(tc) = self.map_config.team(t) {
+                if tc.resolved_team_chest().pos == pos {
+                    return Some(t);
+                }
+            }
         }
+        None
+    }
+
+    pub fn max_team_size(&self) -> u8 {
+        self.map_config.max_players_per_team.clamp(1, 5)
+    }
+
+    pub fn effective_team_size(&self) -> u8 {
+        self.team_size.clamp(1, self.max_team_size())
     }
 
     pub fn check_winner(&self) -> Option<TeamColor> {

@@ -86,23 +86,73 @@ pub fn give_waiting_items(host: &mut dyn ServerHost, player: PlayerRef) {
 pub fn give_armor_set(
     host: &mut dyn ServerHost,
     player: PlayerRef,
-    _team: TeamColor,
+    team: TeamColor,
     tier: u8,
+    prot_level: u8,
 ) {
-    let helm = keys::make_item(host, "minecraft:leather_helmet", 1);
-    let chest = keys::make_item(host, "minecraft:leather_chestplate", 1);
+    let rgb = keys::team_dyed_rgb(team);
+    let ench = if prot_level > 0 {
+        vec![("minecraft:protection", prot_level)]
+    } else {
+        Vec::new()
+    };
+    let helm = keys::make_equipment(host, "minecraft:leather_helmet", Some(rgb), &ench);
+    let chest = keys::make_equipment(host, "minecraft:leather_chestplate", Some(rgb), &ench);
     let _ = player.set_inventory_slot(host, 39, helm);
     let _ = player.set_inventory_slot(host, 38, chest);
-    let (legs, boots) = match tier {
-        1 => ("minecraft:chainmail_leggings", "minecraft:chainmail_boots"),
-        2 => ("minecraft:iron_leggings", "minecraft:iron_boots"),
-        3 => ("minecraft:diamond_leggings", "minecraft:diamond_boots"),
-        _ => ("minecraft:leather_leggings", "minecraft:leather_boots"),
+    let (legs, boots, legs_dye) = match tier {
+        1 => ("minecraft:chainmail_leggings", "minecraft:chainmail_boots", None),
+        2 => ("minecraft:iron_leggings", "minecraft:iron_boots", None),
+        3 => ("minecraft:diamond_leggings", "minecraft:diamond_boots", None),
+        4 => ("minecraft:netherite_leggings", "minecraft:netherite_boots", None),
+        _ => ("minecraft:leather_leggings", "minecraft:leather_boots", Some(rgb)),
     };
-    let legs_stack = keys::make_item(host, legs, 1);
-    let boots_stack = keys::make_item(host, boots, 1);
+    let legs_stack = keys::make_equipment(host, legs, legs_dye, &ench);
+    let boots_stack = keys::make_equipment(host, boots, legs_dye, &ench);
     let _ = player.set_inventory_slot(host, 37, legs_stack);
     let _ = player.set_inventory_slot(host, 36, boots_stack);
+}
+
+pub fn make_sword_for_team(
+    host: &dyn ServerHost,
+    id: &str,
+    sharp_level: u8,
+) -> Option<mod_api::ItemStack> {
+    let ench = if sharp_level > 0 {
+        vec![("minecraft:sharpness", sharp_level)]
+    } else {
+        Vec::new()
+    };
+    keys::make_equipment(host, id, None, &ench)
+}
+
+/// Immediately re-applies team Sharpness & Protection enchantments to all living teammates'
+/// swords and armor right after buying a Diamond Team Upgrade (and updates AI teammates too).
+pub fn refresh_team_gear(host: &mut dyn ServerHost, state: &ModState, team: TeamColor) {
+    let up = state.team_state(team).upgrades;
+    let members: Vec<BedwarsPlayer> = state
+        .players
+        .values()
+        .filter(|p| p.team == team && !p.eliminated && p.respawn_ticks == 0)
+        .cloned()
+        .collect();
+    for bp in members {
+        let Some(player) = host.player(bp.uuid) else {
+            continue;
+        };
+        give_armor_set(host, player, team, bp.armor_tier, up.protection);
+        if let Some(slots) = player.inventory_slots(host) {
+            for (slot, stack) in slots {
+                let id = stack.item().id(host);
+                if id.ends_with("_sword") {
+                    if let Some(new_sw) = make_sword_for_team(host, &id, up.sharpness) {
+                        let _ = player.set_inventory_slot(host, slot, Some(new_sw));
+                    }
+                }
+            }
+        }
+    }
+    crate::ai::refresh_team_bot_gear(host, state, team);
 }
 
 pub fn give_tool_set(
@@ -134,7 +184,7 @@ pub fn give_tool_set(
         _ => None,
     };
     if let Some(id) = pick {
-        if let Some(st) = keys::make_item(host, id, 1) {
+        if let Some(st) = keys::make_equipment(host, id, None, &[]) {
             let _ = player.give_stack(host, st);
         }
     }
@@ -146,23 +196,24 @@ pub fn give_tool_set(
         _ => None,
     };
     if let Some(id) = axe {
-        if let Some(st) = keys::make_item(host, id, 1) {
+        if let Some(st) = keys::make_equipment(host, id, None, &[]) {
             let _ = player.give_stack(host, st);
         }
     }
     if give_shears {
-        if let Some(st) = keys::make_item(host, "minecraft:shears", 1) {
+        if let Some(st) = keys::make_equipment(host, "minecraft:shears", None, &[]) {
             let _ = player.give_stack(host, st);
         }
     }
 }
 
-pub fn give_spawn_kit(host: &mut dyn ServerHost, player: PlayerRef, bp: &BedwarsPlayer) {
+pub fn give_spawn_kit(host: &mut dyn ServerHost, state: &ModState, player: PlayerRef, bp: &BedwarsPlayer) {
     clear_player_completely(host, player);
-    if let Some(sword) = keys::make_item(host, "minecraft:wooden_sword", 1) {
+    let up = state.team_state(bp.team).upgrades;
+    if let Some(sword) = make_sword_for_team(host, "minecraft:wooden_sword", up.sharpness) {
         let _ = player.set_inventory_slot(host, 0, Some(sword));
     }
-    give_armor_set(host, player, bp.team, bp.armor_tier);
+    give_armor_set(host, player, bp.team, bp.armor_tier, up.protection);
     give_tool_set(host, player, bp.pickaxe_tier, bp.axe_tier, bp.has_shears, false);
     // Pin food at 20 with 0 saturation (full bar, infinite sprint, slow 4s/0.5-heart vanilla regen, no 0.5s fast saturation regen).
     let _ = player.set_food_level(host, 20);
@@ -310,7 +361,7 @@ pub fn try_start_match(host: &mut dyn ServerHost, state: &mut ModState, _starter
     state.phase = GamePhase::Countdown;
     state.phase_ticks = COUNTDOWN_TICKS;
     let teams = state.active_teams();
-    let has_bots = state.ai_enabled && state.bots_per_team > 0;
+    let has_bots = crate::ai::will_spawn_any_bot(state);
     state.solo_practice_mode = teams.len() <= 1 && !has_bots;
     let note = if state.solo_practice_mode {
         "单人自由练习模式 | Solo Practice（可随时 /bw end 结束，OP4 可开启 AI）"
@@ -323,6 +374,23 @@ pub fn try_start_match(host: &mut dyn ServerHost, state: &mut ModState, _starter
     };
     broadcast_arena(host, state, keys::bold(format!("起床战争即将开始！5 秒后传送。{note}"), "gold"));
     sound_arena(host, state, "minecraft:block.note_block.pling", 0.9, 1.0);
+}
+
+pub fn force_start_match(host: &mut dyn ServerHost, state: &mut ModState) {
+    if state.players.is_empty() {
+        return;
+    }
+    let teams = state.active_teams();
+    let has_bots = crate::ai::will_spawn_any_bot(state);
+    state.solo_practice_mode = teams.len() <= 1 && !has_bots;
+    begin_running_match(host, state);
+}
+
+pub fn restart_match(host: &mut dyn ServerHost, state: &mut ModState) {
+    reset_to_waiting(host, state);
+    if !state.players.is_empty() {
+        force_start_match(host, state);
+    }
 }
 
 fn begin_running_match(host: &mut dyn ServerHost, state: &mut ModState) {
@@ -338,6 +406,7 @@ fn begin_running_match(host: &mut dyn ServerHost, state: &mut ModState) {
     state.elapsed_ticks = 0;
     state.diamond_timer = 0;
     state.emerald_timer = 0;
+    state.last_gen_tier = 0;
     state.heal_pool_timer = 0;
     state.winner = None;
     state.last_attacker.clear();
@@ -373,7 +442,7 @@ fn begin_running_match(host: &mut dyn ServerHost, state: &mut ModState) {
         let (pos, rot) = tc.spawn_pos();
         let _ = player.entity().teleport_to_level(host, ARENA_LEVEL, pos, Some(rot));
         let _ = player.set_game_mode(host, GameMode::Survival);
-        give_spawn_kit(host, player, &bp);
+        give_spawn_kit(host, state, player, &bp);
         let _ = player.title_times(host, 5, 45, 10);
         let _ = player.title(host, keys::bold("起床战争开始！", "gold"));
         let _ = player.subtitle(
@@ -426,6 +495,7 @@ pub fn end_match(host: &mut dyn ServerHost, state: &mut ModState, winner: Option
                 save_player_record(host, state, *uuid);
             }
         }
+        state.showcase_refresh_needed = true;
         sound_arena(host, state, "minecraft:ui.toast.challenge_complete", 0.9, 1.0);
     } else {
         title_arena(
@@ -446,6 +516,7 @@ pub fn reset_to_waiting(host: &mut dyn ServerHost, state: &mut ModState) {
     state.phase = GamePhase::Waiting;
     state.phase_ticks = 0;
     state.elapsed_ticks = 0;
+    state.last_gen_tier = 0;
     state.winner = None;
     state.solo_practice_mode = false;
     state.last_attacker.clear();
@@ -506,7 +577,7 @@ pub fn break_team_bed(
     );
     state.building_world = false;
     // Belt-and-suspenders: remove any bed item entity right at the bed coordinates.
-    let _ = host.commands().run_console_command(&format!(
+    let _ = host.commands().run_command(&format!(
         "execute in {ARENA_LEVEL} positioned {} {} {} run kill @e[type=minecraft:item,distance=..6,nbt={{Item:{{id:\"{bed_id}\"}}}}]",
         foot[0], foot[1], foot[2]
     ));
@@ -664,7 +735,7 @@ fn spawn_resource_item(
         "execute in {ARENA_LEVEL} run summon minecraft:item {:.2} {:.2} {:.2} {{Item:{{id:\"{item_id}\",count:1}}}}",
         pos[0], pos[1], pos[2]
     );
-    let _ = host.commands().run_console_command(&cmd);
+    let _ = host.commands().run_command(&cmd);
 }
 
 pub fn tick_bedwars(host: &mut dyn ServerHost, state: &mut ModState) {
@@ -706,6 +777,33 @@ pub fn tick_bedwars(host: &mut dyn ServerHost, state: &mut ModState) {
         GamePhase::Running => {
             state.elapsed_ticks += 1;
 
+            // Announce time-based base generator escalation milestones (default 10m / 15m / 20m).
+            let gen_tier = state.gen_base_tier();
+            if gen_tier > state.last_gen_tier {
+                state.last_gen_tier = gen_tier;
+                let mult = state.gen_base_multiplier();
+                let max_t = state.active_gen_scaling().max_tier();
+                let cap_note = if gen_tier >= max_t { "（已达上限）" } else { "" };
+                broadcast_arena(
+                    host,
+                    state,
+                    keys::bold(
+                        format!("【资源产量升级 {gen_tier}/{max_t}】全图基础产量提升至 {mult:.2}x{cap_note}（与钻石熔炉升级相乘！）"),
+                        "gold",
+                    ),
+                );
+                title_arena(
+                    host,
+                    state,
+                    keys::bold(format!("基础产量 {mult:.2}x"), "gold"),
+                    keys::colored(format!("时间增产阶梯 {gen_tier}/{max_t}{cap_note}"), "yellow"),
+                    5,
+                    50,
+                    10,
+                );
+                sound_arena(host, state, "minecraft:block.note_block.chime", 0.9, 1.2);
+            }
+
             // Tick player respawn timers & void check & permanent buffs
             let mut to_kill_void = Vec::new();
             let mut to_respawn = Vec::new();
@@ -746,7 +844,7 @@ pub fn tick_bedwars(host: &mut dyn ServerHost, state: &mut ModState) {
                     let (pos, rot) = tc.spawn_pos();
                     let _ = p.entity().teleport_to_level(host, ARENA_LEVEL, pos, Some(rot));
                     let _ = p.set_game_mode(host, GameMode::Survival);
-                    give_spawn_kit(host, p, &bp);
+                    give_spawn_kit(host, state, p, &bp);
                     let _ = p.title_times(host, 0, 25, 10);
                     let _ = p.title(host, keys::bold("已复活！", "green"));
                     let _ = p.subtitle(host, keys::colored("继续战斗！", "gray"));
@@ -762,21 +860,25 @@ pub fn tick_bedwars(host: &mut dyn ServerHost, state: &mut ModState) {
                     };
                     let gp = tc.iron_gen;
                     let gpos = tc.gold_gen;
+                    let base_mult = state.gen_base_multiplier();
                     let forge = state.team_state(team).upgrades.forge;
-                    let iron_interval = match forge {
-                        0 => 40,
-                        1 => 28,
-                        2 => 20,
-                        3 => 14,
-                        _ => 10,
+                    let base_iron = match forge {
+                        0 => 40.0,
+                        1 => 28.0,
+                        2 => 20.0,
+                        3 => 14.0,
+                        _ => 10.0,
                     };
-                    let gold_interval = match forge {
-                        0 => 140,
-                        1 => 100,
-                        2 => 75,
-                        3 => 55,
-                        _ => 40,
+                    let base_gold = match forge {
+                        0 => 140.0,
+                        1 => 100.0,
+                        2 => 75.0,
+                        3 => 55.0,
+                        _ => 40.0,
                     };
+                    let iron_interval = ((base_iron / base_mult).round() as u32).max(4);
+                    let gold_interval = ((base_gold / base_mult).round() as u32).max(12);
+                    let forge_em_interval = ((600.0 / base_mult).round() as u32).max(60);
                     let iron_pos = [gp[0] as f64 + 0.5, gp[1] as f64 + 0.6, gp[2] as f64 + 0.5];
                     let gold_pos = [gpos[0] as f64 + 0.5, gpos[1] as f64 + 0.6, gpos[2] as f64 + 0.5];
 
@@ -798,7 +900,7 @@ pub fn tick_bedwars(host: &mut dyn ServerHost, state: &mut ModState) {
                         };
                         let se = if forge >= 3 {
                             ts.emerald_timer += 1;
-                            if ts.emerald_timer >= 600 {
+                            if ts.emerald_timer >= forge_em_interval {
                                 ts.emerald_timer = 0;
                                 true
                             } else {
@@ -976,6 +1078,13 @@ pub fn send_bedwars_sidebar(host: &mut dyn ServerHost, state: &ModState, player:
     }
 
     lines.push(SidebarLine::new(keys::colored("──────────────", "dark_gray"), None));
+    if state.phase == GamePhase::Running && state.gen_base_tier() > 0 {
+        let mult = state.gen_base_multiplier();
+        lines.push(SidebarLine::new(
+            keys::colored(format!("产量速率: {mult:.2}x (T{})", state.gen_base_tier()), "gold"),
+            None,
+        ));
+    }
     if let Some(b) = bp {
         let xp = host.player(player.uuid()).and_then(|p| p.experience(host)).map(|e| e.level).unwrap_or(0);
         lines.push(SidebarLine::new(
@@ -1033,7 +1142,7 @@ pub fn fire_fireball(host: &mut dyn ServerHost, state: &mut ModState, uuid: u128
         "execute in {ARENA_LEVEL} run summon minecraft:fireball {:.3} {:.3} {:.3} {{Motion:[{:.3},{:.3},{:.3}],power:[{:.3},{:.3},{:.3}],ExplosionPower:2b}}",
         pos[0], pos[1], pos[2], vel[0], vel[1], vel[2], dir[0] * 0.12, dir[1] * 0.12, dir[2] * 0.12
     );
-    let _ = host.commands().run_console_command(&cmd);
+    let _ = host.commands().run_command(&cmd);
     let _ = player.play_sound(host, "minecraft:item.firecharge.use", SoundSource::Players, 0.9, 1.0);
 }
 
@@ -1117,7 +1226,7 @@ pub fn fire_bridge_egg(host: &mut dyn ServerHost, state: &mut ModState, uuid: u1
     let Some(player) = host.player(uuid) else {
         return;
     };
-    let Some(eye) = player.entity().eye_position(host) else {
+    let Some(feet) = player.entity().position(host) else {
         return;
     };
     let Some(dir) = player.entity().view_vector(host) else {
@@ -1144,14 +1253,42 @@ pub fn fire_bridge_egg(host: &mut dyn ServerHost, state: &mut ModState, uuid: u1
         return;
     }
     state.egg_cooldown.insert(uuid, state.tick);
-    let pos = [eye[0] + dir[0] * 1.1, eye[1] - 1.3 + dir[1] * 0.4, eye[2] + dir[2] * 1.1];
-    let vel = [dir[0] * 1.15, (dir[1] * 0.75).clamp(-0.45, 0.45), dir[2] * 1.15];
+    // Launch at the exact block level the player is standing in (feet[1].floor(), 1 block above the floor)
+    // so standing back inside home base flies cleanly across the floor instead of colliding with it!
+    let base_y = feet[1].floor();
+    let player_cell = [feet[0].floor() as i32, base_y as i32, feet[2].floor() as i32];
+    let pos = [feet[0] + dir[0] * 0.5, base_y + 0.5, feet[2] + dir[2] * 0.5];
+    let vel = [dir[0] * 1.15, (dir[1] * 0.75).clamp(-0.25, 0.45), dir[2] * 1.15];
+    let start_bx = pos[0].floor() as i32;
+    let start_by = base_y as i32;
+    let start_bz = pos[2].floor() as i32;
+    let start_side = if vel[0].abs() >= vel[2].abs() {
+        [start_bx, start_by, start_bz + 1]
+    } else {
+        [start_bx + 1, start_by, start_bz]
+    };
+    let min_y = state.map_config.void_y as i32 + 1;
+    let mut left_launch = false;
+    if start_by >= min_y && [start_bx, start_by, start_bz] != player_cell {
+        state.building_world = true;
+        for p in [[start_bx, start_by, start_bz], start_side] {
+            if p != player_cell && !state.solid_blocks.contains(&p) && !state.placed_blocks.contains(&p) {
+                if block_matches(host, ARENA_LEVEL, p, "minecraft:air") {
+                    set_block(host, ARENA_LEVEL, p, bp.team.wool_block());
+                    state.placed_blocks.insert(p);
+                    left_launch = true;
+                }
+            }
+        }
+        state.building_world = false;
+    }
     state.bridge_eggs.push(BridgeEgg {
         team: bp.team,
         pos,
         vel,
         age: 0,
-        max_age: 26,
+        max_age: 28,
+        left_launch,
     });
     let _ = player.play_sound(host, "minecraft:entity.egg.throw", SoundSource::Players, 0.9, 1.0);
     let _ = player.action_bar(host, keys::bold("搭桥蛋发射！", "aqua"));
@@ -1169,7 +1306,7 @@ pub fn tick_bridge_eggs(host: &mut dyn ServerHost, state: &mut ModState) {
     let max_x = state.map_config.build_bounds.max[0] + 8;
     let min_z = state.map_config.build_bounds.min[2] - 8;
     let max_z = state.map_config.build_bounds.max[2] + 8;
-    let min_y = state.map_config.void_y as i32 + 2;
+    let min_y = state.map_config.void_y as i32 + 1;
     let max_y = state.map_config.waiting_box.pos[1] + 6;
     for mut egg in eggs.drain(..) {
         egg.age += 1;
@@ -1209,16 +1346,16 @@ pub fn tick_bridge_eggs(host: &mut dyn ServerHost, state: &mut ModState) {
             if last_cell == Some(center) {
                 continue;
             }
-            // Start placing after leaving player's body space.
-            if egg.age == 1 && s <= 3 {
-                last_cell = Some(center);
-                continue;
-            }
-            // Stop cleanly on collision with solid map block (never overwrite arena terrain).
+            // Allow gliding cleanly over the player's own launch-floor island blocks before stopping on enemy terrain!
             if state.solid_blocks.contains(&center) && !state.placed_blocks.contains(&center) {
+                if !egg.left_launch && egg.age <= 3 {
+                    last_cell = Some(center);
+                    continue;
+                }
                 hit_solid = true;
                 break;
             }
+            egg.left_launch = true;
 
             let side = if egg.vel[0].abs() >= egg.vel[2].abs() {
                 [bx, by, bz + 1]
@@ -1306,7 +1443,7 @@ pub fn use_rescue_platform(host: &mut dyn ServerHost, state: &mut ModState, uuid
     state.rescue_cooldown.insert(uuid, state.tick);
 
     let cx = pos[0].floor() as i32;
-    let min_ry = state.map_config.void_y as i32 + 2;
+    let min_ry = state.map_config.void_y as i32 + 1;
     let max_ry = state.map_config.build_bounds.max[1].max(state.map_config.waiting_box.pos[1] - 2);
     let cy = ((pos[1] - 1.0).floor() as i32).clamp(min_ry, max_ry);
     let cz = pos[2].floor() as i32;
@@ -1379,7 +1516,7 @@ pub fn spawn_lit_tnt(host: &mut dyn ServerHost, pos: [i32; 3]) {
         pos[1] as f64 + 0.2,
         pos[2] as f64 + 0.5
     );
-    let _ = host.commands().run_console_command(&cmd);
+    let _ = host.commands().run_command(&cmd);
     if let Some(level) = find_level(host, ARENA_LEVEL) {
         let _ = level.play_sound(
             host,

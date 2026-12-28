@@ -3,8 +3,8 @@ use crate::model::{
     END, ModState, NETHER, OVERWORLD, PlayerRecord, PlayerZone, SavedSurvivalState,
 };
 use mod_api::{
-    BlockPos, ConfigFileError, ConfigPath, GameMode, GlobalPos, Identifier, ItemStack, LevelRef,
-    PlayerRef, PlayerRespawnConfig, ServerHost,
+    BlockPos, ConfigEntryKind, ConfigFileError, ConfigPath, GameMode, GlobalPos, Identifier,
+    ItemStack, LevelRef, PlayerRef, PlayerRespawnConfig, ServerHost,
 };
 
 fn player_file_path(uuid: u128) -> Option<ConfigPath> {
@@ -305,6 +305,50 @@ pub fn restore_survival(host: &mut dyn ServerHost, state: &mut ModState, player:
         rec.last_zone = Some(PlayerZone::Survival);
     }
     save_player_record(host, state, uuid);
+}
+
+/// Scans all `player_*.json` records inside the mod's world data root (including offline players)
+/// so the Lobby Showcase leaderboards always stay complete across restarts.
+pub fn load_all_player_records(host: &dyn ServerHost, state: &ModState) -> Vec<PlayerRecord> {
+    let mut by_name: std::collections::HashMap<String, PlayerRecord> = std::collections::HashMap::new();
+    let root = ConfigPath::root();
+    let mut after: Option<String> = None;
+    loop {
+        let Ok(entries) = host.world_data_files().list(&root, after.as_deref(), 256) else {
+            break;
+        };
+        if entries.is_empty() {
+            break;
+        }
+        for entry in &entries {
+            if entry.stat.kind != ConfigEntryKind::File {
+                continue;
+            }
+            if !entry.name.starts_with("player_") || !entry.name.ends_with(".json") {
+                continue;
+            }
+            if let Ok(path) = ConfigPath::new(&entry.name) {
+                if let Ok(bytes) = host.world_data_files().read(&path) {
+                    if let Ok(rec) = serde_json::from_slice::<PlayerRecord>(&bytes) {
+                        if !rec.name.is_empty() {
+                            by_name.insert(rec.name.clone(), rec);
+                        }
+                    }
+                }
+            }
+        }
+        after = entries.last().map(|e| e.name.clone());
+        if entries.len() < 256 {
+            break;
+        }
+    }
+    // Overlay fresh in-memory records for currently online players.
+    for rec in state.player_records.values() {
+        if !rec.name.is_empty() {
+            by_name.insert(rec.name.clone(), rec.clone());
+        }
+    }
+    by_name.into_values().collect()
 }
 
 pub fn set_player_slot(

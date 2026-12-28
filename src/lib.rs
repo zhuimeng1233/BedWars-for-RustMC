@@ -7,6 +7,7 @@
 
 mod ai;
 mod arena;
+mod builtin_hub;
 mod builtin_maps;
 mod game;
 mod hub;
@@ -16,8 +17,8 @@ mod shop;
 mod storage;
 
 use model::{
-    ARENA_LEVEL, GamePhase, LOBBY_LEVEL, LOBBY_SPAWN, LOBBY_SPAWN_ROT, LOBBY_VOID_Y, MenuKind,
-    ModState, NpcKind, PendingAction, PlayerZone, ShopTab, TeamColor,
+    ARENA_LEVEL, GamePhase, GenScaleConfig, LOBBY_LEVEL, MenuKind, ModState, NpcKind,
+    PendingAction, PlayerZone, ShopTab, TeamColor,
 };
 use mod_api::{
     AttackEntityEvent, BreakBlockEvent, Command, CommandArgumentValue, CommandSource,
@@ -170,7 +171,12 @@ impl Hooks for BedwarsMod {
 
         process_pending_actions(host, &mut state);
 
-        // Lobby void rescue
+        // Lobby void rescue + periodic showcase refresh
+        if state.showcase_refresh_needed && state.lobby_built {
+            hub::refresh_showcase(host, &mut state);
+        }
+        let lobby_void_y = state.hub_config.void_y;
+        let (lobby_spawn, lobby_rot) = state.hub_config.spawn_pos();
         let lobby_players: Vec<u128> = state
             .zones
             .iter()
@@ -179,11 +185,18 @@ impl Hooks for BedwarsMod {
         for u in lobby_players {
             if let Some(p) = host.player(u) {
                 if let Some(pos) = p.entity().position(host) {
-                    if pos[1] < LOBBY_VOID_Y {
-                        let _ = p.entity().teleport_to(host, LOBBY_SPAWN, Some(LOBBY_SPAWN_ROT));
+                    if pos[1] < lobby_void_y {
+                        let _ = p.entity().teleport_to(host, lobby_spawn, Some(lobby_rot));
                     }
                 }
             }
+        }
+
+        // Auto-recover NPCs displaced by accidental `/tp @e` every 5 seconds.
+        state.npc_drift_timer += 1;
+        if state.npc_drift_timer >= 100 {
+            state.npc_drift_timer = 0;
+            hub::snap_drifted_npcs(host, &state);
         }
 
         game::tick_bedwars(host, &mut state);
@@ -297,7 +310,7 @@ impl Hooks for BedwarsMod {
             Some(PlayerZone::Lobby) => {
                 if let Ok(key) = mod_api::LevelKey::parse(LOBBY_LEVEL) {
                     *event.level = mod_api::LevelDimension::of_level(key);
-                    *event.position = LOBBY_SPAWN;
+                    *event.position = state.hub_config.spawn_pos().0;
                 }
             }
             Some(PlayerZone::Bedwars) => {
@@ -330,7 +343,8 @@ impl Hooks for BedwarsMod {
         };
         match state.zones.get(&uuid).copied() {
             Some(PlayerZone::Lobby) => {
-                let _ = p.entity().teleport_to_level(host, LOBBY_LEVEL, LOBBY_SPAWN, Some(LOBBY_SPAWN_ROT));
+                let (sp, rot) = state.hub_config.spawn_pos();
+                let _ = p.entity().teleport_to_level(host, LOBBY_LEVEL, sp, Some(rot));
                 hub::give_lobby_items(host, p);
             }
             Some(PlayerZone::Bedwars) => {
@@ -339,7 +353,7 @@ impl Hooks for BedwarsMod {
                         if let Some(tc) = state.map_config.team(bp.team) {
                             let (pos, rot) = tc.spawn_pos();
                             let _ = p.entity().teleport_to_level(host, ARENA_LEVEL, pos, Some(rot));
-                            game::give_spawn_kit(host, p, &bp);
+                            game::give_spawn_kit(host, &state, p, &bp);
                         }
                     }
                 }
@@ -352,25 +366,43 @@ impl Hooks for BedwarsMod {
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         for usage in [
             "hub",
+            "hub help",
+            "hub maps",
+            "hub switch <id:word>",
+            "hub rebuild",
+            "hub showcase",
             "lobby",
+            "lobby help",
             "survival",
             "bedwars",
             "bw",
             "bw help",
             "bw join <team:word>",
             "bw start",
+            "bw forcestart",
+            "bw restart",
             "bw end",
+            "bw forceend",
+            "bw forceend <winner:word>",
             "bw reset",
             "bw shop",
             "bw upgrade",
             "bw leave",
             "bw status",
+            "bw teamsize <count:integer>",
             "bw bots <count:integer>",
             "bw ai <mode:word>",
+            "bw fillteam <mode:word>",
             "bw aiteammates <mode:word>",
             "bw maps",
             "bw map <id:word>",
             "bw rebuildmap",
+            "bw rebuildmap <id:word>",
+            "bw voidy <y:integer>",
+            "bw genrate",
+            "bw genrate <start_min:integer> <step_min:integer> <max_min:integer>",
+            "bw tpall <target:word>",
+            "bw killbots",
             "bw breakbed <team:word>",
         ] {
             event.commands.push(Command::new(usage));
@@ -386,17 +418,59 @@ impl Hooks for BedwarsMod {
         let sub = event.command.literals.get(1).map(String::as_str).unwrap_or("");
 
         let CommandSource::Player { player, .. } = &event.source else {
+            if first == "hub" || first == "lobby" {
+                let mut state = lock_state();
+                match sub {
+                    "rebuild" => {
+                        hub::rebuild_lobby(host, &mut state);
+                        let _ = host.commands().feedback(keys::colored("re-importing lobby hub...", "yellow"));
+                        return Flow::Cancel;
+                    }
+                    "showcase" => {
+                        hub::refresh_showcase(host, &mut state);
+                        let _ = host.commands().feedback(keys::colored("hub showcase refreshed", "green"));
+                        return Flow::Cancel;
+                    }
+                    "maps" => {
+                        let avail = hub::list_available_hubs(host).join(", ");
+                        let _ = host.commands().feedback(keys::colored(
+                            format!("active_hub={} available={avail}", state.active_hub_id),
+                            "aqua",
+                        ));
+                        return Flow::Cancel;
+                    }
+                    "switch" => {
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        if let Some(id) = arg {
+                            match hub::switch_hub(host, &mut state, id) {
+                                Ok(msg) => { let _ = host.commands().feedback(keys::colored(msg, "green")); }
+                                Err(err) => { let _ = host.commands().feedback(keys::colored(err, "red")); }
+                            }
+                        }
+                        return Flow::Cancel;
+                    }
+                    _ => {}
+                }
+            }
             if first == "bw" {
                 let mut state = lock_state();
                 match sub {
                     "status" => {
                         let _ = host.commands().feedback(keys::colored(
                             format!(
-                                "lobby_built={} arena_built={} lobby_npcs={} arena_npcs={} sv={} lb={} bw={} phase={:?} placed={}",
+                                "hub={} lobby_built={} arena_built={} map={} void_y={} team_size={} ai={} fill_team={} gen_mult={:.2}x sv={} lb={} bw={} phase={:?} placed={}",
+                                state.active_hub_id,
                                 state.lobby_built,
                                 state.arena_built,
-                                state.lobby_npcs.len(),
-                                state.arena_npcs.len(),
+                                state.active_map_id,
+                                state.map_config.void_y,
+                                state.effective_team_size(),
+                                state.ai_enabled,
+                                state.fill_player_team,
+                                state.gen_base_multiplier(),
                                 state.count_in_zone(PlayerZone::Survival),
                                 state.count_in_zone(PlayerZone::Lobby),
                                 state.count_in_zone(PlayerZone::Bedwars),
@@ -412,21 +486,44 @@ impl Hooks for BedwarsMod {
                         let _ = host.commands().feedback(keys::colored("arena reset done", "green"));
                         return Flow::Cancel;
                     }
-                    "bots" => {
+                    "restart" => {
+                        game::restart_match(host, &mut state);
+                        let _ = host.commands().feedback(keys::colored("match restarted", "green"));
+                        return Flow::Cancel;
+                    }
+                    "forcestart" => {
+                        game::force_start_match(host, &mut state);
+                        let _ = host.commands().feedback(keys::colored("match force-started", "green"));
+                        return Flow::Cancel;
+                    }
+                    "forceend" | "end" => {
+                        let w = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => TeamColor::from_name(s),
+                            _ => None,
+                        });
+                        game::end_match(host, &mut state, w);
+                        let _ = host.commands().feedback(keys::colored("match ended", "yellow"));
+                        return Flow::Cancel;
+                    }
+                    "killbots" => {
+                        crate::ai::clear_all_bots(host, &mut state);
+                        let _ = host.commands().feedback(keys::colored("cleared all bots", "yellow"));
+                        return Flow::Cancel;
+                    }
+                    "teamsize" | "bots" => {
                         let n = event.command.arguments.first().and_then(|a| match &a.value {
                             CommandArgumentValue::Integer(v) => Some(*v),
                             _ => None,
                         });
-                        if let Some(v) = n.filter(|v| (0..=3).contains(v)) {
-                            state.bots_per_team = v as u8;
-                            if v == 0 {
-                                state.ai_enabled = false;
-                            } else {
-                                state.ai_enabled = true;
-                            }
-                            let _ = host.commands().feedback(keys::colored(format!("bots_per_team={v} ai_enabled={}", state.ai_enabled), "green"));
+                        let max_sz = state.max_team_size() as i32;
+                        if let Some(v) = n.filter(|v| (1..=max_sz).contains(v)) {
+                            state.team_size = v as u8;
+                            let _ = host.commands().feedback(keys::colored(format!("team_size={v} ai_enabled={}", state.ai_enabled), "green"));
+                        } else if n == Some(0) {
+                            state.ai_enabled = false;
+                            let _ = host.commands().feedback(keys::colored("ai_enabled=false", "yellow"));
                         } else {
-                            let _ = host.commands().feedback(keys::colored("usage: bw bots <0-3>", "red"));
+                            let _ = host.commands().feedback(keys::colored(format!("usage: bw teamsize <1-{max_sz}>"), "red"));
                         }
                         return Flow::Cancel;
                     }
@@ -438,10 +535,7 @@ impl Hooks for BedwarsMod {
                         match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
                             Some("on" | "true" | "1") => {
                                 state.ai_enabled = true;
-                                if state.bots_per_team == 0 {
-                                    state.bots_per_team = 1;
-                                }
-                                let _ = host.commands().feedback(keys::colored(format!("ai_enabled=true bots_per_team={}", state.bots_per_team), "green"));
+                                let _ = host.commands().feedback(keys::colored(format!("ai_enabled=true team_size={}", state.effective_team_size()), "green"));
                             }
                             Some("off" | "false" | "0") => {
                                 state.ai_enabled = false;
@@ -453,33 +547,41 @@ impl Hooks for BedwarsMod {
                         }
                         return Flow::Cancel;
                     }
-                    "aiteammates" => {
+                    "fillteam" | "aiteammates" => {
                         let arg = event.command.arguments.first().and_then(|a| match &a.value {
                             CommandArgumentValue::String(s) => Some(s.as_str()),
                             _ => None,
                         });
                         match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
                             Some("on" | "true" | "1") => {
-                                state.ai_teammates = true;
-                                let _ = host.commands().feedback(keys::colored("ai_teammates=true", "green"));
+                                state.fill_player_team = true;
+                                let _ = host.commands().feedback(keys::colored("fill_player_team=true", "green"));
                             }
                             Some("off" | "false" | "0") => {
-                                state.ai_teammates = false;
-                                let _ = host.commands().feedback(keys::colored("ai_teammates=false", "yellow"));
+                                state.fill_player_team = false;
+                                let _ = host.commands().feedback(keys::colored("fill_player_team=false", "yellow"));
                             }
                             _ => {
-                                let _ = host.commands().feedback(keys::colored("usage: bw aiteammates <on|off>", "red"));
+                                let _ = host.commands().feedback(keys::colored("usage: bw fillteam <on|off>", "red"));
                             }
                         }
                         return Flow::Cancel;
                     }
+                    "voidy" => {
+                        let y = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::Integer(v) => Some(*v),
+                            _ => None,
+                        });
+                        if let Some(v) = y.filter(|v| (-64..=120).contains(v)) {
+                            state.map_config.void_y = v as f64;
+                            let _ = host.commands().feedback(keys::colored(format!("void_y={v}"), "green"));
+                        }
+                        return Flow::Cancel;
+                    }
                     "maps" => {
+                        let avail = arena::list_available_maps(host).join(", ");
                         let _ = host.commands().feedback(keys::colored(
-                            format!(
-                                "active={} builtin={}",
-                                state.active_map_id,
-                                arena::BUILTIN_MAPS.join(", ")
-                            ),
+                            format!("active={} available={avail}", state.active_map_id),
                             "aqua",
                         ));
                         return Flow::Cancel;
@@ -504,11 +606,19 @@ impl Hooks for BedwarsMod {
                         return Flow::Cancel;
                     }
                     "rebuildmap" => {
-                        let id = state.active_map_id.clone();
-                        arena::clear_map_marker(host, &id);
-                        state.arena_built = false;
-                        state.import_active = false;
-                        let _ = host.commands().feedback(keys::colored("re-importing arena map...", "yellow"));
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        let id = arg.unwrap_or(&state.active_map_id).to_string();
+                        if arg.is_some() {
+                            let _ = arena::switch_map(host, &mut state, &id);
+                        } else {
+                            arena::clear_map_marker(host, &id);
+                            state.arena_built = false;
+                            state.import_active = false;
+                        }
+                        let _ = host.commands().feedback(keys::colored(format!("re-importing arena map '{id}'..."), "yellow"));
                         return Flow::Cancel;
                     }
                     _ => {}
@@ -522,7 +632,59 @@ impl Hooks for BedwarsMod {
 
         match first {
             "hub" | "lobby" => {
-                hub::send_to_lobby(host, &mut state, player);
+                match sub {
+                    "" => hub::send_to_lobby(host, &mut state, player),
+                    "help" => {
+                        let _ = player.tell(host, keys::bold("=== 大厅 Hub 指令帮助 ===", "gold"));
+                        let _ = player.tell(host, keys::colored("/hub 或 /lobby      - 返回大厅（右键指南针选游戏/红床直达选图）", "white"));
+                        let _ = player.tell(host, keys::colored("/survival           - 进入正常生存（独立存档）", "green"));
+                        let _ = player.tell(host, keys::colored("/bedwars / /bw help - 进入起床战争 / 查看床战指令", "red"));
+                        let _ = player.tell(host, keys::colored("/hub maps           - 查看可用大厅配置", "aqua"));
+                        let _ = player.tell(host, keys::colored("/hub switch <id>    - 切换大厅地图 [需 OP 4]", "yellow"));
+                        let _ = player.tell(host, keys::colored("/hub rebuild        - 重建当前大厅与 NPC [需 OP 4]", "yellow"));
+                        let _ = player.tell(host, keys::colored("/hub showcase       - 刷新玩家展示台与排行榜 [需 OP 4]", "yellow"));
+                    }
+                    "maps" => {
+                        let avail = hub::list_available_hubs(host).join(" / ");
+                        let _ = player.tell(host, keys::bold(format!("当前大厅: {} ({})", state.hub_config.display_name, state.active_hub_id), "gold"));
+                        let _ = player.tell(host, keys::colored(format!("可用大厅: {avail}"), "aqua"));
+                    }
+                    "switch" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        if let Some(id) = arg {
+                            match hub::switch_hub(host, &mut state, id) {
+                                Ok(msg) => { let _ = player.tell(host, keys::bold(msg, "green")); }
+                                Err(err) => { let _ = player.tell(host, keys::colored(err, "red")); }
+                            }
+                        } else {
+                            let _ = player.tell(host, keys::colored("用法: /hub switch <id> [需 OP 4]", "red"));
+                        }
+                    }
+                    "rebuild" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        hub::rebuild_lobby(host, &mut state);
+                        let _ = player.tell(host, keys::colored("正在重建大厅地图与展示台，请稍候...", "yellow"));
+                    }
+                    "showcase" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        hub::refresh_showcase(host, &mut state);
+                        let _ = player.tell(host, keys::colored("已刷新大厅玩家展示台与排行榜！", "green"));
+                    }
+                    _ => hub::send_to_lobby(host, &mut state, player),
+                }
                 Flow::Cancel
             }
             "survival" => {
@@ -536,21 +698,17 @@ impl Hooks for BedwarsMod {
             "bw" => {
                 match sub {
                     "" | "help" => {
-                        let _ = player.tell(host, keys::bold("=== Horizon 起床战争 & 大厅 指令 ===", "gold"));
-                        let _ = player.tell(host, keys::colored("/hub 或 /lobby  - 返回大厅", "white"));
-                        let _ = player.tell(host, keys::colored("/survival      - 进入正常生存 (进度独立保存)", "green"));
-                        let _ = player.tell(host, keys::colored("/bedwars       - 进入起床战争大厅", "red"));
-                        let _ = player.tell(host, keys::colored("/bw join <红|蓝|绿|黄> - 选择队伍", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw start      - 开始游戏 | Start match", "gold"));
-                        let _ = player.tell(host, keys::colored("/bw ai <on|off> - 开关 AI [需 OP 4]", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw bots <0-3> - 设置每队 AI 数量 [需 OP 4]", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw aiteammates <on|off> - 开关 AI 队友 [需 OP 4]", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw maps / map <id> - 查看/切换地图 [切图需 OP 4]", "aqua"));
-                        let _ = player.tell(host, keys::colored("/bw shop       - 打开道具商店 | Item shop", "yellow"));
-                        let _ = player.tell(host, keys::colored("/bw upgrade    - 打开队伍升级 | Team upgrades", "aqua"));
-                        let _ = player.tell(host, keys::colored("/bw end / reset - 结束/重置场地 [需 OP 4]", "gray"));
-                        let _ = player.tell(host, keys::colored("/bw breakbed <队> - 强制摧毁床 [需 OP 4]", "gray"));
-                        let _ = player.tell(host, keys::colored("/bw status     - 查看当前状态 | Status", "gray"));
+                        let _ = player.tell(host, keys::bold("=== Horizon 起床战争 指令 ===", "gold"));
+                        let _ = player.tell(host, keys::colored("/bw join <红|蓝|绿|黄> - 选择队伍 | /bw start - 开始对局", "white"));
+                        let _ = player.tell(host, keys::colored("/bw shop / /bw upgrade - 道具商店 / 队伍升级", "yellow"));
+                        let _ = player.tell(host, keys::colored("/bw maps / /bw status  - 地图列表 / 当前状态 | /bw leave - 回大厅", "aqua"));
+                        let _ = player.tell(host, keys::bold("--- 管理员指令 [需 OP 4] ---", "red"));
+                        let _ = player.tell(host, keys::colored("/bw teamsize <1-5> | /bw ai <on|off> | /bw fillteam <on|off>", "gray"));
+                        let _ = player.tell(host, keys::colored("/bw map <id> | /bw rebuildmap [id] | /bw voidy <y>", "gray"));
+                        let _ = player.tell(host, keys::colored("/bw forcestart | /bw restart | /bw reset | /bw forceend [队]", "gray"));
+                        let _ = player.tell(host, keys::colored("/bw genrate [起分 间隔分 止分] | /bw breakbed <队> | /bw killbots", "gray"));
+                        let _ = player.tell(host, keys::colored("/bw tpall <hub|arena|wait> (安全传送玩家，不动 NPC)", "gray"));
+                        let _ = player.tell(host, keys::colored("/hub help 查看大厅指令", "dark_gray"));
                     }
                     "join" => {
                         let arg = event.command.arguments.first().and_then(|a| match &a.value {
@@ -572,12 +730,32 @@ impl Hooks for BedwarsMod {
                         }
                         game::try_start_match(host, &mut state, Some(uuid));
                     }
-                    "end" => {
+                    "forcestart" => {
                         if !game::is_op4(host, player) {
                             let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
                             return Flow::Cancel;
                         }
-                        game::end_match(host, &mut state, None);
+                        game::force_start_match(host, &mut state);
+                        let _ = player.tell(host, keys::bold("已强制立即开局！", "green"));
+                    }
+                    "restart" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        game::restart_match(host, &mut state);
+                        let _ = player.tell(host, keys::bold("已重置并重开对局！", "green"));
+                    }
+                    "end" | "forceend" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        let winner = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => TeamColor::from_name(s),
+                            _ => None,
+                        });
+                        game::end_match(host, &mut state, winner);
                     }
                     "reset" => {
                         if !game::is_op4(host, player) {
@@ -586,6 +764,107 @@ impl Hooks for BedwarsMod {
                         }
                         game::reset_to_waiting(host, &mut state);
                         let _ = player.tell(host, keys::colored("已重置起床战争场地。 | Arena reset.", "green"));
+                    }
+                    "killbots" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        crate::ai::clear_all_bots(host, &mut state);
+                        let _ = player.tell(host, keys::colored("已清除所有 AI 假人。", "yellow"));
+                    }
+                    "tpall" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        let dest = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.to_ascii_lowercase()),
+                            _ => None,
+                        });
+                        let online: Vec<u128> = host.players().server_players().into_iter().map(|p| p.uuid()).collect();
+                        match dest.as_deref() {
+                            Some("hub" | "lobby") => {
+                                for u in online {
+                                    if let Some(p) = host.player(u) {
+                                        hub::send_to_lobby(host, &mut state, p);
+                                    }
+                                }
+                                let _ = player.tell(host, keys::colored("已安全传送全部玩家回大厅（不影响 NPC）。", "green"));
+                            }
+                            Some("wait" | "arena") => {
+                                for u in online {
+                                    if let Some(p) = host.player(u) {
+                                        game::join_bedwars(host, &mut state, p);
+                                    }
+                                }
+                                let _ = player.tell(host, keys::colored("已安全传送全部玩家至床战等待区（不影响 NPC）。", "green"));
+                            }
+                            _ => {
+                                let _ = player.tell(host, keys::colored("用法: /bw tpall <hub|wait|arena> [需 OP 4]", "red"));
+                            }
+                        }
+                    }
+                    "voidy" => {
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        let y = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::Integer(v) => Some(*v),
+                            _ => None,
+                        });
+                        if let Some(v) = y.filter(|v| (-64..=120).contains(v)) {
+                            state.map_config.void_y = v as f64;
+                            let _ = player.tell(host, keys::bold(format!("已设置当前地图虚空判定高度: Y={v}"), "green"));
+                        } else {
+                            let _ = player.tell(host, keys::colored(format!("当前 void_y={}，用法: /bw voidy <-64-120>", state.map_config.void_y), "yellow"));
+                        }
+                    }
+                    "genrate" => {
+                        if event.command.arguments.len() < 3 {
+                            let cfg = state.active_gen_scaling();
+                            let _ = player.tell(
+                                host,
+                                keys::colored(
+                                    format!(
+                                        "时间增产: {} 分钟起，每 {} 分钟 +{}x，{} 分钟封顶（当前 {:.2}x）",
+                                        cfg.start_ticks / 1200,
+                                        cfg.step_ticks / 1200,
+                                        cfg.step_bonus,
+                                        cfg.max_ticks / 1200,
+                                        state.gen_base_multiplier(),
+                                    ),
+                                    "aqua",
+                                ),
+                            );
+                            let _ = player.tell(host, keys::colored("修改: /bw genrate <起分> <间隔分> <止分> [需 OP 4]", "gray"));
+                            return Flow::Cancel;
+                        }
+                        if !game::is_op4(host, player) {
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
+                            return Flow::Cancel;
+                        }
+                        let get_i = |idx: usize| -> Option<u64> {
+                            event.command.arguments.get(idx).and_then(|a| match &a.value {
+                                CommandArgumentValue::Integer(v) if *v >= 1 => Some(*v as u64),
+                                _ => None,
+                            })
+                        };
+                        if let (Some(sm), Some(stm), Some(mm)) = (get_i(0), get_i(1), get_i(2)) {
+                            state.gen_scaling_override = Some(GenScaleConfig {
+                                start_ticks: sm * 1200,
+                                step_ticks: stm * 1200,
+                                max_ticks: mm.max(sm) * 1200,
+                                step_bonus: state.active_gen_scaling().step_bonus,
+                            });
+                            let _ = player.tell(
+                                host,
+                                keys::bold(format!("已更新基础产量增产: {sm}m 起，每 {stm}m 升一阶，{mm}m 封顶！"), "green"),
+                            );
+                        } else {
+                            let _ = player.tell(host, keys::colored("用法: /bw genrate <起分> <间隔分> <止分>", "red"));
+                        }
                     }
                     "shop" => {
                         if state.zones.get(&uuid) == Some(&PlayerZone::Bedwars) {
@@ -604,29 +883,33 @@ impl Hooks for BedwarsMod {
                     "leave" => {
                         game::leave_bedwars_to_hub(host, &mut state, player);
                     }
-                    "bots" => {
+                    "teamsize" | "bots" => {
                         if !game::is_op4(host, player) {
-                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能修改 AI 配置！ | Requires OP level 4.", "red"));
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能修改队伍人数！ | Requires OP level 4.", "red"));
                             return Flow::Cancel;
                         }
                         let n = event.command.arguments.first().and_then(|a| match &a.value {
                             CommandArgumentValue::Integer(v) => Some(*v),
                             _ => None,
                         });
+                        let max_sz = state.max_team_size() as i32;
                         match n {
-                            Some(v) if (0..=3).contains(&v) => {
-                                state.bots_per_team = v as u8;
-                                state.ai_enabled = v > 0;
+                            Some(0) => {
+                                state.ai_enabled = false;
+                                let _ = player.tell(host, keys::bold("已关闭 AI 补位（纯玩家模式）", "yellow"));
+                            }
+                            Some(v) if (1..=max_sz).contains(&v) => {
+                                state.team_size = v as u8;
                                 let _ = player.tell(
                                     host,
                                     keys::bold(
-                                        format!("已设置每队 AI 数量: {v} (AI 开关: {})（下局生效） | Bots/team: {v}", if state.ai_enabled { "开" } else { "关" }),
+                                        format!("已设置每队目标人数: {v}/{max_sz}（真人不够补 AI，下局生效）"),
                                         "yellow",
                                     ),
                                 );
                             }
                             _ => {
-                                let _ = player.tell(host, keys::colored("用法: /bw bots <0|1|2|3> [需 OP 4]", "red"));
+                                let _ = player.tell(host, keys::colored(format!("用法: /bw teamsize <1-{max_sz}> [需 OP 4]"), "red"));
                             }
                         }
                     }
@@ -642,23 +925,20 @@ impl Hooks for BedwarsMod {
                         match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
                             Some("on" | "true" | "1" | "开") => {
                                 state.ai_enabled = true;
-                                if state.bots_per_team == 0 {
-                                    state.bots_per_team = 1;
-                                }
-                                let _ = player.tell(host, keys::bold(format!("已开启 AI（每队 {} 个） | AI Bots ON ({}/team)", state.bots_per_team, state.bots_per_team), "green"));
+                                let _ = player.tell(host, keys::bold(format!("已开启 AI 补位（每队目标 {} 人）", state.effective_team_size()), "green"));
                             }
                             Some("off" | "false" | "0" | "关") => {
                                 state.ai_enabled = false;
-                                let _ = player.tell(host, keys::bold("已关闭 AI（纯玩家模式） | AI Bots OFF", "yellow"));
+                                let _ = player.tell(host, keys::bold("已关闭 AI 补位（纯玩家模式）", "yellow"));
                             }
                             _ => {
                                 let _ = player.tell(host, keys::colored("用法: /bw ai <on|off> [需 OP 4]", "red"));
                             }
                         }
                     }
-                    "aiteammates" => {
+                    "fillteam" | "aiteammates" => {
                         if !game::is_op4(host, player) {
-                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能修改 AI 队友开关！ | Requires OP level 4.", "red"));
+                            let _ = player.tell(host, keys::colored("需要 OP 4 级权限才能修改己方补位开关！ | Requires OP level 4.", "red"));
                             return Flow::Cancel;
                         }
                         let arg = event.command.arguments.first().and_then(|a| match &a.value {
@@ -667,19 +947,20 @@ impl Hooks for BedwarsMod {
                         });
                         match arg.map(|s| s.to_ascii_lowercase()).as_deref() {
                             Some("on" | "true" | "1" | "开") => {
-                                state.ai_teammates = true;
-                                let _ = player.tell(host, keys::bold("已开启 AI 队友（有玩家的队伍也会补 AI） | AI Teammates ON", "aqua"));
+                                state.fill_player_team = true;
+                                let _ = player.tell(host, keys::bold("已开启己方队伍补 AI（真人+AI 合计达到目标人数）", "aqua"));
                             }
                             Some("off" | "false" | "0" | "关") => {
-                                state.ai_teammates = false;
-                                let _ = player.tell(host, keys::bold("已关闭 AI 队友（仅敌方空队生成 AI） | AI Teammates OFF", "yellow"));
+                                state.fill_player_team = false;
+                                let _ = player.tell(host, keys::bold("已关闭己方队伍补 AI（仅敌方空队补齐至目标人数）", "yellow"));
                             }
                             _ => {
-                                let _ = player.tell(host, keys::colored("用法: /bw aiteammates <on|off> [需 OP 4]", "red"));
+                                let _ = player.tell(host, keys::colored("用法: /bw fillteam <on|off> [需 OP 4]", "red"));
                             }
                         }
                     }
                     "maps" => {
+                        let avail = arena::list_available_maps(host).join(" / ");
                         let _ = player.tell(
                             host,
                             keys::bold(
@@ -689,7 +970,7 @@ impl Hooks for BedwarsMod {
                         );
                         let _ = player.tell(
                             host,
-                            keys::colored(format!("内置地图: {}（支持 /bw map <id> 切换）", arena::BUILTIN_MAPS.join(" / ")), "aqua"),
+                            keys::colored(format!("可用地图: {avail}（支持 /bw map <id> 切换）"), "aqua"),
                         );
                     }
                     "map" => {
@@ -715,9 +996,8 @@ impl Hooks for BedwarsMod {
                                         }
                                         if let Some(p) = host.player(u) {
                                             storage::clear_player_completely(host, p);
-                                            let _ = p.set_game_mode(host, mod_api::GameMode::Adventure);
+                                            let _ = p.set_game_mode(host, mod_api::GameMode::Spectator);
                                             let _ = p.entity().teleport_to_level(host, ARENA_LEVEL, wp, Some([0.0, 0.0]));
-                                            game::give_waiting_items(host, p);
                                         }
                                     }
                                     let _ = player.tell(host, keys::bold(msg, "green"));
@@ -727,10 +1007,8 @@ impl Hooks for BedwarsMod {
                                 }
                             }
                         } else {
-                            let _ = player.tell(
-                                host,
-                                keys::colored(format!("用法: /bw map <{}>", arena::BUILTIN_MAPS.join("|")), "red"),
-                            );
+                            let avail = arena::list_available_maps(host).join("|");
+                            let _ = player.tell(host, keys::colored(format!("用法: /bw map <{avail}>"), "red"));
                         }
                     }
                     "rebuildmap" => {
@@ -738,11 +1016,19 @@ impl Hooks for BedwarsMod {
                             let _ = player.tell(host, keys::colored("需要 OP 4 级权限！ | Requires OP level 4.", "red"));
                             return Flow::Cancel;
                         }
-                        let id = state.active_map_id.clone();
-                        arena::clear_map_marker(host, &id);
-                        state.arena_built = false;
-                        state.import_active = false;
-                        let _ = player.tell(host, keys::colored("正在重新导入竞技场地图，请稍候...", "yellow"));
+                        let arg = event.command.arguments.first().and_then(|a| match &a.value {
+                            CommandArgumentValue::String(s) => Some(s.as_str()),
+                            _ => None,
+                        });
+                        let id = arg.unwrap_or(&state.active_map_id).to_string();
+                        if arg.is_some() {
+                            let _ = arena::switch_map(host, &mut state, &id);
+                        } else {
+                            arena::clear_map_marker(host, &id);
+                            state.arena_built = false;
+                            state.import_active = false;
+                        }
+                        let _ = player.tell(host, keys::colored(format!("正在重新导入地图 '{id}'，请稍候..."), "yellow"));
                     }
                     "breakbed" => {
                         if !game::is_op4(host, player) {
@@ -766,7 +1052,15 @@ impl Hooks for BedwarsMod {
                         let _ = player.tell(
                             host,
                             keys::colored(
-                                format!("大厅:{lb} 生存:{sv} 床战:{bw} 阶段:{:?} 已放方块:{}", state.phase, state.placed_blocks.len()),
+                                format!(
+                                    "大厅:{lb} 生存:{sv} 床战:{bw} 阶段:{:?} 地图:{} void_y:{} 产量:{:.2}x 队伍目标:{} 已放:{}",
+                                    state.phase,
+                                    state.active_map_id,
+                                    state.map_config.void_y,
+                                    state.gen_base_multiplier(),
+                                    state.effective_team_size(),
+                                    state.placed_blocks.len(),
+                                ),
                                 "aqua",
                             ),
                         );
@@ -917,6 +1211,25 @@ impl Hooks for BedwarsMod {
                 return Flow::Cancel;
             }
         }
+        if event.dimension == ARENA_LEVEL && event.kind == "minecraft:mannequin" {
+            if state.phase != GamePhase::Running {
+                event.cancelled = true;
+                return Flow::Cancel;
+            }
+            if let Some(attacker) = host.players().acting_player() {
+                let att_uuid = attacker.uuid();
+                let att_pos = attacker.entity().position(host);
+                let att_team = state.players.get(&att_uuid).map(|p| p.team);
+                if let Some(bot_idx) = ai::resolve_bot_for_attack(host, &state, event.entity as u32, att_pos) {
+                    if att_team == Some(state.bots[bot_idx].team) {
+                        event.cancelled = true;
+                        return Flow::Cancel;
+                    }
+                    let tick = state.tick;
+                    state.bots[bot_idx].last_attacker = Some((att_uuid, tick));
+                }
+            }
+        }
         if event.dimension == ARENA_LEVEL && event.kind == "minecraft:player" {
             if let (Some(attacker), Some(&victim_uuid)) = (
                 host.players().acting_player(),
@@ -944,6 +1257,29 @@ impl Hooks for BedwarsMod {
         let Some(mut state) = try_lock_state() else {
             return Flow::Continue;
         };
+        if event.kind == "minecraft:mannequin" {
+            if let Some(bot_idx) = state
+                .bots
+                .iter()
+                .position(|b| b.entity_id == Some(event.entity as u32) && !b.eliminated && b.respawn_ticks == 0)
+            {
+                if state.phase != GamePhase::Running {
+                    event.cancelled = true;
+                    return Flow::Cancel;
+                }
+                if event.source.causing > 0 {
+                    if let Some(&att_uuid) = state.entity_id_to_uuid.get(&(event.source.causing as u32)) {
+                        if state.players.get(&att_uuid).map(|p| p.team) == Some(state.bots[bot_idx].team) {
+                            event.cancelled = true;
+                            return Flow::Cancel;
+                        }
+                        let tick = state.tick;
+                        state.bots[bot_idx].last_attacker = Some((att_uuid, tick));
+                    }
+                }
+            }
+            return Flow::Continue;
+        }
         if event.kind != "minecraft:player" {
             if state.npc_kind(event.entity as u32).is_some() {
                 event.cancelled = true;
@@ -973,8 +1309,7 @@ impl Hooks for BedwarsMod {
                     event.cancelled = true;
                     return Flow::Cancel;
                 }
-                // Check attacker if player
-                let mut dmg = event.container.new_damage();
+                // Check attacker if player (Sharpness & Protection are now real vanilla item enchantments!).
                 if event.source.causing > 0 {
                     if let Some(&att_uuid) = state.entity_id_to_uuid.get(&(event.source.causing as u32)) {
                         if let Some(ap) = state.players.get(&att_uuid).cloned() {
@@ -984,18 +1319,9 @@ impl Hooks for BedwarsMod {
                             }
                             let tick = state.tick;
                             state.last_attacker.insert(victim_uuid, (att_uuid, tick));
-                            if state.team_state(ap.team).upgrades.sharpness > 0 {
-                                dmg += 1.25;
-                            }
                         }
                     }
                 }
-                let prot = state.team_state(vp.team).upgrades.protection;
-                if prot > 0 {
-                    let mult = (1.0 - 0.04 * prot as f32).max(0.2);
-                    dmg *= mult;
-                }
-                event.container.set_new_damage(dmg);
                 Flow::Continue
             }
             _ => Flow::Continue,
@@ -1006,6 +1332,20 @@ impl Hooks for BedwarsMod {
         let Some(mut state) = try_lock_state() else {
             return Flow::Continue;
         };
+        if event.kind == "minecraft:mannequin" {
+            if let Some(bot_idx) = state
+                .bots
+                .iter()
+                .position(|b| b.entity_id == Some(event.entity) && !b.eliminated && b.respawn_ticks == 0)
+            {
+                let explicit_killer = (event.source.causing > 0)
+                    .then(|| state.entity_id_to_uuid.get(&(event.source.causing as u32)).copied())
+                    .flatten();
+                let pos = state.bots[bot_idx].pos;
+                ai::handle_bot_death(host, &mut state, bot_idx, pos, false, explicit_killer);
+            }
+            return Flow::Continue;
+        }
         if event.kind != "minecraft:player" {
             if state.npc_kind(event.entity).is_some() {
                 event.cancelled = true;
@@ -1024,7 +1364,8 @@ impl Hooks for BedwarsMod {
                     if let Some(lv) = host.living(p.entity()) {
                         let _ = lv.set_health(host, 20.0);
                     }
-                    let _ = p.entity().teleport_to_level(host, LOBBY_LEVEL, LOBBY_SPAWN, Some(LOBBY_SPAWN_ROT));
+                    let (sp, rot) = state.hub_config.spawn_pos();
+                    let _ = p.entity().teleport_to_level(host, LOBBY_LEVEL, sp, Some(rot));
                 }
                 Flow::Cancel
             }
@@ -1089,11 +1430,19 @@ impl Hooks for BedwarsMod {
         if kind.is_none() && event.kind == "minecraft:villager" {
             if let Some(pos) = player_pos {
                 if event.dimension == LOBBY_LEVEL {
-                    kind = Some(if pos[2] < 0.0 {
-                        NpcKind::LobbyBedwars
-                    } else {
-                        NpcKind::LobbySurvival
-                    });
+                    let mut best: Option<(f64, NpcKind)> = None;
+                    for npc in &state.hub_config.npcs {
+                        let d2 = (pos[0] - npc.pos[0]).powi(2) + (pos[2] - npc.pos[2]).powi(2);
+                        let nk = match npc.kind.as_str() {
+                            "bedwars" => NpcKind::LobbyBedwars,
+                            "survival" => NpcKind::LobbySurvival,
+                            _ => continue,
+                        };
+                        if best.is_none_or(|(b, _)| d2 < b) {
+                            best = Some((d2, nk));
+                        }
+                    }
+                    kind = best.map(|(_, k)| k);
                 } else if event.dimension == ARENA_LEVEL {
                     let mut best: Option<(f64, NpcKind)> = None;
                     for team in state.map_config.enabled_teams() {
@@ -1152,7 +1501,7 @@ impl Hooks for BedwarsMod {
                 Flow::Cancel
             }
             (Some(PlayerZone::Lobby), "minecraft:red_bed") => {
-                state.pending_actions.push(PendingAction::GoToBedwars(uuid));
+                state.pending_actions.push(PendingAction::OpenMenu(uuid, MenuKind::BedwarsMapSelector));
                 *event.cancellation_result = InteractionResult::Success;
                 Flow::Cancel
             }
@@ -1200,6 +1549,25 @@ impl Hooks for BedwarsMod {
         host: HostSide<'_>,
         event: &mut RightClickBlockEvent<'_>,
     ) -> Flow {
+        let uuid = event.click.player;
+        let clicked_pos = event.click.pos;
+        let mut state = lock_state();
+        // Team-lock shared Team Chests even when right-clicking with an empty hand!
+        if state.zones.get(&uuid) == Some(&PlayerZone::Bedwars) && state.phase == GamePhase::Running {
+            if let Some(owner_team) = state.team_of_chest(clicked_pos) {
+                let my_team = state.players.get(&uuid).map(|p| p.team);
+                if my_team != Some(owner_team) {
+                    event.cancelled = true;
+                    *event.cancellation_result = InteractionResult::Fail;
+                    if let HostSide::Server(sh) = host {
+                        if let Some(p) = sh.player(uuid) {
+                            let _ = p.action_bar(sh, keys::bold("这是敌方队伍箱子，不能打开！", "red"));
+                        }
+                    }
+                    return Flow::Cancel;
+                }
+            }
+        }
         let Some(stack) = event.click.stack else {
             return Flow::Continue;
         };
@@ -1207,12 +1575,10 @@ impl Hooks for BedwarsMod {
             HostSide::Server(ref sh) => stack.item().id(&**sh),
             _ => return Flow::Continue,
         };
-        let uuid = event.click.player;
-        let mut state = lock_state();
         if state.zones.get(&uuid) == Some(&PlayerZone::Lobby) {
             match item_id.as_str() {
                 "minecraft:compass" => state.pending_actions.push(PendingAction::OpenMenu(uuid, MenuKind::HubSelector)),
-                "minecraft:red_bed" => state.pending_actions.push(PendingAction::GoToBedwars(uuid)),
+                "minecraft:red_bed" => state.pending_actions.push(PendingAction::OpenMenu(uuid, MenuKind::BedwarsMapSelector)),
                 "minecraft:grass_block" => state.pending_actions.push(PendingAction::GoToSurvival(uuid)),
                 _ => {}
             }

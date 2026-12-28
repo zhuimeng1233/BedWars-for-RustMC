@@ -13,7 +13,7 @@
     64,
     0
   ],
-  "void_y": 40,
+  "void_y": -31,
   "waiting_box": {
     "pos": [
       0,
@@ -100,7 +100,23 @@
         0,
         65,
         -76
-      ]
+      ],
+      "team_chest": {
+        "pos": [
+          -6,
+          65,
+          -80
+        ],
+        "facing": "east"
+      },
+      "ender_chest": {
+        "pos": [
+          6,
+          65,
+          -80
+        ],
+        "facing": "west"
+      }
     },
     "blue": {
       "spawn": {
@@ -157,7 +173,23 @@
         0,
         65,
         76
-      ]
+      ],
+      "team_chest": {
+        "pos": [
+          6,
+          65,
+          80
+        ],
+        "facing": "west"
+      },
+      "ender_chest": {
+        "pos": [
+          -6,
+          65,
+          80
+        ],
+        "facing": "east"
+      }
     }
   },
   "emerald_gens": [
@@ -183,5 +215,11 @@
       65,
       38
     ]
-  ]
+  ],
+  "gen_scaling": {
+    "start_ticks": 12000,
+    "step_ticks": 6000,
+    "max_ticks": 24000,
+    "step_bonus": 0.5
+  }
 }

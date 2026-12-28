@@ -12,6 +12,39 @@ const FILLS_PER_TICK: usize = 450;
 
 pub const BUILTIN_MAPS: &[&str] = &["autumn_garden_4x5", "twin_castle_2x4"];
 
+/// Lists built-in maps plus any custom map folder found under `world/horizon-mod-data/horizon_bedwars/maps/<id>/`.
+pub fn list_available_maps(host: &dyn ServerHost) -> Vec<String> {
+    let mut ids: Vec<String> = BUILTIN_MAPS.iter().map(|s| (*s).to_string()).collect();
+    if let Ok(folder) = ConfigPath::new("maps") {
+        let mut after: Option<String> = None;
+        loop {
+            let Ok(entries) = host.world_data_files().list(&folder, after.as_deref(), 128) else {
+                break;
+            };
+            if entries.is_empty() {
+                break;
+            }
+            for entry in &entries {
+                if entry.stat.kind == mod_api::ConfigEntryKind::Folder && !ids.contains(&entry.name) {
+                    let cfg_path = format!("maps/{}/config.json", entry.name);
+                    if ConfigPath::new(&cfg_path)
+                        .ok()
+                        .and_then(|p| host.world_data_files().stat(&p).ok().flatten())
+                        .is_some()
+                    {
+                        ids.push(entry.name.clone());
+                    }
+                }
+            }
+            after = entries.last().map(|e| e.name.clone());
+            if entries.len() < 128 {
+                break;
+            }
+        }
+    }
+    ids
+}
+
 fn embedded_map_rle(map_id: &str) -> Option<&'static str> {
     match map_id {
         "autumn_garden_4x5" => Some(crate::builtin_maps::AUTUMN_GARDEN_RLE),
@@ -99,7 +132,7 @@ pub fn switch_map(host: &mut dyn ServerHost, state: &mut ModState, map_id: &str)
 }
 
 pub fn cmd_ok(host: &mut dyn ServerHost, cmd: &str) -> bool {
-    host.commands().run_console_command(cmd).success
+    host.commands().run_command(cmd)
 }
 
 pub fn set_block(host: &mut dyn ServerHost, dim: &str, pos: [i32; 3], name: &str) -> bool {
@@ -194,6 +227,33 @@ pub fn place_team_bed(host: &mut dyn ServerHost, state: &ModState, team: TeamCol
     cmd_ok(host, &cmd_head);
 }
 
+/// Places (and resets/empties!) each team's shared Team Chest and personal Ender Chest.
+pub fn place_team_chests(host: &mut dyn ServerHost, state: &ModState, team: TeamColor) {
+    let Some(tc) = state.map_config.team(team) else {
+        return;
+    };
+    let team_chest = tc.resolved_team_chest();
+    let ender_chest = tc.resolved_ender_chest();
+    // Clear via air first so any old chest inventory is wiped without dropping items on the floor!
+    let _ = host.commands().run_command(&format!(
+        "execute in {ARENA_LEVEL} run data remove block {} {} {} Items",
+        team_chest.pos[0], team_chest.pos[1], team_chest.pos[2]
+    ));
+    let _ = set_block(host, ARENA_LEVEL, team_chest.pos, "minecraft:air");
+    let _ = set_block(
+        host,
+        ARENA_LEVEL,
+        team_chest.pos,
+        &format!("minecraft:chest[facing={},type=single]", team_chest.facing),
+    );
+    let _ = set_block(
+        host,
+        ARENA_LEVEL,
+        ender_chest.pos,
+        &format!("minecraft:ender_chest[facing={}]", ender_chest.facing),
+    );
+}
+
 fn build_diamond_shrine(host: &mut dyn ServerHost, cx: i32, cy: i32, cz: i32) {
     for dz in -3i32..=3 {
         for dx in -3i32..=3 {
@@ -232,8 +292,21 @@ pub fn spawn_frozen_villager(
     label: &str,
     label_color: &str,
 ) -> bool {
+    let tags_json = format!("\"bw_npc\",\"{tag}\"");
+    spawn_frozen_villager_tags(host, dim, pos, yaw, &tags_json, label, label_color)
+}
+
+pub fn spawn_frozen_villager_tags(
+    host: &mut dyn ServerHost,
+    dim: &str,
+    pos: [f64; 3],
+    yaw: f32,
+    tags_json: &str,
+    label: &str,
+    label_color: &str,
+) -> bool {
     let cmd = format!(
-        "execute in {dim} run summon minecraft:villager {:.2} {:.2} {:.2} {{NoAI:1b,Invulnerable:1b,Silent:1b,PersistenceRequired:1b,Rotation:[{:.1}f,0.0f],Tags:[\"bw_npc\",\"{tag}\"],CustomName:{{\"text\":\"{label}\",\"color\":\"{label_color}\",\"bold\":true}},CustomNameVisible:1b}}",
+        "execute in {dim} run summon minecraft:villager {:.2} {:.2} {:.2} {{NoAI:1b,Invulnerable:1b,Silent:1b,PersistenceRequired:1b,Rotation:[{:.1}f,0.0f],Tags:[{tags_json}],CustomName:{{\"text\":\"{label}\",\"color\":\"{label_color}\",\"bold\":true}},CustomNameVisible:1b}}",
         pos[0], pos[1], pos[2], yaw
     );
     cmd_ok(host, &cmd)
@@ -272,7 +345,7 @@ pub fn refresh_npc_ids(host: &dyn ServerHost, dim: &str, out: &mut Vec<NpcInfo>)
 }
 
 pub fn clear_old_npcs(host: &mut dyn ServerHost, dim: &str, radius: i32, list: &mut Vec<NpcInfo>) {
-    let _ = host.commands().run_console_command(&format!(
+    let _ = host.commands().run_command(&format!(
         "execute in {dim} positioned 0 72 0 run kill @e[tag=bw_npc,distance=..{radius}]"
     ));
     list.clear();
@@ -288,7 +361,7 @@ pub fn clear_loose_arena_entities(host: &mut dyn ServerHost, radius: i32) {
         "minecraft:ender_pearl",
         "minecraft:egg",
     ] {
-        let _ = host.commands().run_console_command(&format!(
+        let _ = host.commands().run_command(&format!(
             "execute in {ARENA_LEVEL} positioned 0 72 0 run kill @e[type={kind},distance=..{radius}]"
         ));
     }
@@ -301,10 +374,27 @@ pub fn spawn_arena_npcs(host: &mut dyn ServerHost, state: &mut ModState) {
         let Some(tc) = state.map_config.team(team) else {
             continue;
         };
+        let t_id = team.id();
         let (ipos, iyaw) = tc.item_shop_pos();
-        spawn_frozen_villager(host, ARENA_LEVEL, ipos, iyaw, "bw_item_shop", "道具商店 [右键]", "yellow");
+        spawn_frozen_villager_tags(
+            host,
+            ARENA_LEVEL,
+            ipos,
+            iyaw,
+            &format!("\"bw_npc\",\"bw_item_shop\",\"bw_item_shop_{t_id}\""),
+            "道具商店 [右键]",
+            "yellow",
+        );
         let (upos, uyaw) = tc.upgrade_shop_pos();
-        spawn_frozen_villager(host, ARENA_LEVEL, upos, uyaw, "bw_upgrade_shop", "队伍升级 [右键]", "aqua");
+        spawn_frozen_villager_tags(
+            host,
+            ARENA_LEVEL,
+            upos,
+            uyaw,
+            &format!("\"bw_npc\",\"bw_upgrade_shop\",\"bw_upgrade_shop_{t_id}\""),
+            "队伍升级 [右键]",
+            "aqua",
+        );
     }
     refresh_npc_ids(host, ARENA_LEVEL, &mut state.arena_npcs);
 }
@@ -337,6 +427,7 @@ fn is_passable_block_name(st: &str) -> bool {
         || st.contains("fence_gate")
         || st.contains("_bed")
         || st.contains("sapling")
+        || st.contains("red_shrub")
 }
 
 /// Loads all solid block coordinates from the active map's 3D box RLE for fast zero-IPC 3D A*.
@@ -455,6 +546,7 @@ fn finish_arena_setup(host: &mut dyn ServerHost, state: &mut ModState) {
     let enabled = state.map_config.enabled_teams();
     for team in &enabled {
         place_team_bed(host, state, *team);
+        place_team_chests(host, state, *team);
     }
     state.building_world = false;
     build_waiting_box(host, state);
@@ -625,7 +717,7 @@ pub fn build_full_arena(host: &mut dyn ServerHost, state: &mut ModState) -> bool
     state.building_world = true;
     for i in state.import_cursor..end {
         let cmd = format!("execute in {ARENA_LEVEL} run fill {} replace", state.import_lines[i]);
-        let _ = host.commands().run_console_command(&cmd);
+        let _ = host.commands().run_command(&cmd);
     }
     state.building_world = false;
     state.import_cursor = end;
@@ -677,7 +769,7 @@ pub fn clear_team_wool_sweep(host: &mut dyn ServerHost, state: &ModState) {
                     let cmd = format!(
                         "execute in {ARENA_LEVEL} run fill {x} {y0} {z} {x1} {y1} {z1} minecraft:air replace {wool}"
                     );
-                    let _ = host.commands().run_console_command(&cmd);
+                    let _ = host.commands().run_command(&cmd);
                     x += 32;
                 }
                 z += 32;
@@ -700,6 +792,7 @@ pub fn reset_arena(host: &mut dyn ServerHost, state: &mut ModState) {
     let enabled = state.map_config.enabled_teams();
     for team in enabled {
         place_team_bed(host, state, team);
+        place_team_chests(host, state, team);
     }
     state.building_world = false;
     build_waiting_box(host, state);

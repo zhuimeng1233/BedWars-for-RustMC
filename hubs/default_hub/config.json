@@ -1,0 +1,102 @@
+{
+  "hub_id": "default_hub",
+  "display_name": "经典浮空大厅 · Classic Hub",
+  "spawn": {
+    "pos": [
+      0.5,
+      65.0,
+      0.5
+    ],
+    "yaw": 180.0,
+    "pitch": 0.0
+  },
+  "void_y": 42.0,
+  "build_bounds": {
+    "min": [
+      -16,
+      60,
+      -16
+    ],
+    "max": [
+      20,
+      74,
+      16
+    ]
+  },
+  "npcs": [
+    {
+      "kind": "bedwars",
+      "tag": "bw_lobby_bedwars",
+      "pos": [
+        0.5,
+        65.0,
+        -7.5
+      ],
+      "yaw": 0.0,
+      "label": "起床战争 BedWars [右键]",
+      "color": "red"
+    },
+    {
+      "kind": "survival",
+      "tag": "bw_lobby_survival",
+      "pos": [
+        0.5,
+        65.0,
+        8.5
+      ],
+      "yaw": 180.0,
+      "label": "正常生存 Survival [右键]",
+      "color": "green"
+    }
+  ],
+  "showcase_slots": [
+    {
+      "stat": "wins",
+      "title": "胜场冠军 · Top Wins",
+      "color": "gold",
+      "pos": [
+        14.5,
+        66.0,
+        0.5
+      ],
+      "yaw": 90.0,
+      "board_pos": [
+        14.5,
+        69.2,
+        0.5
+      ]
+    },
+    {
+      "stat": "kills",
+      "title": "击杀冠军 · Top Kills",
+      "color": "aqua",
+      "pos": [
+        13.5,
+        66.0,
+        -2.5
+      ],
+      "yaw": 75.0,
+      "board_pos": [
+        13.5,
+        69.2,
+        -2.5
+      ]
+    },
+    {
+      "stat": "beds",
+      "title": "挖床冠军 · Top Beds",
+      "color": "green",
+      "pos": [
+        13.5,
+        66.0,
+        3.5
+      ],
+      "yaw": 105.0,
+      "board_pos": [
+        13.5,
+        69.2,
+        3.5
+      ]
+    }
+  ]
+}
