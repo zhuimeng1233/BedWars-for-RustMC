@@ -1,31 +1,29 @@
-//! Core constants, arena geometry, enums, and state structs for Horizon BedWars & Hub.
+//! Core constants, compact 3D voxel bitset, arena geometry, enums, and multi-room state structs
+//! (`HubState` + `RoomState`) for Horizon BedWars & Hub `v0.4.0`.
+use crate::config::{RoomRuleOverrides, ServerConfig};
+use crate::i18n::LangPref;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 
 pub const LOBBY_LEVEL: &str = "horizon_bedwars:lobby";
-pub const ARENA_LEVEL: &str = "horizon_bedwars:arena";
+pub const DEFAULT_ARENA_LEVEL: &str = "horizon_bedwars:arena";
+pub const DEFAULT_ROOM_ID: &str = "default";
+/// Backwards-compatible alias for default room dimension.
+#[allow(dead_code)]
+pub const ARENA_LEVEL: &str = DEFAULT_ARENA_LEVEL;
 
 pub const OVERWORLD: &str = "minecraft:overworld";
 pub const NETHER: &str = "minecraft:the_nether";
 pub const END: &str = "minecraft:the_end";
 
 pub const DEFAULT_HUB_ID: &str = "default_hub";
-pub const RESPAWN_TICKS: u32 = 100; // 5 seconds
-pub const COUNTDOWN_TICKS: u32 = 100; // 5 seconds countdown once started
-pub const END_TICKS: u32 = 140; // 7 seconds victory celebration
 pub const ATTACKER_MEMORY_TICKS: u64 = 200; // 10 seconds void/kill attribution
 pub const FIXED_DAY_TICKS: i64 = 6000; // Crisp noon sky for players in Lobby & BedWars
-pub const FIREBALL_COOLDOWN_TICKS: u64 = 10; // 0.5 seconds
-pub const RESCUE_COOLDOWN_TICKS: u64 = 600; // 30 seconds
-pub const RETURN_SCROLL_COOLDOWN_TICKS: u64 = 1200; // 60 seconds (1 minute)
-pub const RETURN_SCROLL_CHANNEL_TICKS: u32 = 100; // 5 seconds stand-still channel
 
-/// Built-in default BedWars map ID (both MIT maps are embedded directly in the mod!).
+/// Built-in default BedWars map ID (3 MIT maps embedded directly in the mod!).
 pub const DEFAULT_MAP_ID: &str = "autumn_garden_4x5";
 
 /// Time-based base generator escalation config (multiplies WITH diamond Forge upgrades!).
-/// Default: starts at 10:00 (12000 ticks), steps every 5:00 (6000 ticks), caps at 20:00 (24000 ticks),
-/// adding +0.5x base rate per tier -> 1.0x -> 1.5x -> 2.0x -> 2.5x.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GenScaleConfig {
@@ -61,6 +59,11 @@ impl GenScaleConfig {
         })
     }
 
+    pub fn from_server_config(cfg: &ServerConfig) -> Self {
+        Self::safe_from_minutes(cfg.gen_scale_start_min, cfg.gen_scale_step_min, cfg.gen_scale_max_min, 0.5)
+            .unwrap_or_default()
+    }
+
     pub fn tier(&self, elapsed_ticks: u64) -> u32 {
         if self.step_ticks == 0 || elapsed_ticks < self.start_ticks {
             return 0;
@@ -86,6 +89,139 @@ impl GenScaleConfig {
         }
         let steps = (self.max_ticks.saturating_sub(self.start_ticks)) / self.step_ticks;
         steps.saturating_add(1).min(u32::MAX as u64) as u32
+    }
+}
+
+/// Compact 3D bitset for static map solid voxels (O(1) shift+mask lookup, ~10× smaller than `HashSet`).
+/// Rare out-of-bounds voxels fall back into `extra`.
+#[derive(Clone, Debug, Default)]
+pub struct SolidVoxelGrid {
+    min: [i32; 3],
+    dims: [usize; 3],
+    bits: Vec<u64>,
+    extra: HashSet<[i32; 3]>,
+    count: usize,
+}
+
+impl SolidVoxelGrid {
+    pub fn with_bounds(min: [i32; 3], max: [i32; 3]) -> Self {
+        let nmin = [min[0].min(max[0]), min[1].min(max[1]), min[2].min(max[2])];
+        let nmax = [min[0].max(max[0]), min[1].max(max[1]), min[2].max(max[2])];
+        let dx = (nmax[0] as i64 - nmin[0] as i64 + 1).clamp(1, 512) as usize;
+        let dy = (nmax[1] as i64 - nmin[1] as i64 + 1).clamp(1, 256) as usize;
+        let dz = (nmax[2] as i64 - nmin[2] as i64 + 1).clamp(1, 512) as usize;
+        let total = dx.saturating_mul(dy).saturating_mul(dz);
+        if total > 16_777_216 {
+            // Guard against excessive allocation on malformed custom maps; rely on `extra`.
+            return Self::default();
+        }
+        let words = (total + 63) / 64;
+        Self {
+            min: nmin,
+            dims: [dx, dy, dz],
+            bits: vec![0u64; words],
+            extra: HashSet::new(),
+            count: 0,
+        }
+    }
+
+    #[inline]
+    fn index(&self, pos: [i32; 3]) -> Option<usize> {
+        if self.bits.is_empty() {
+            return None;
+        }
+        let rx = pos[0].checked_sub(self.min[0])?;
+        let ry = pos[1].checked_sub(self.min[1])?;
+        let rz = pos[2].checked_sub(self.min[2])?;
+        if rx < 0 || ry < 0 || rz < 0 {
+            return None;
+        }
+        let (ux, uy, uz) = (rx as usize, ry as usize, rz as usize);
+        if ux >= self.dims[0] || uy >= self.dims[1] || uz >= self.dims[2] {
+            return None;
+        }
+        Some((uy * self.dims[2] + uz) * self.dims[0] + ux)
+    }
+
+    #[inline]
+    pub fn contains(&self, pos: &[i32; 3]) -> bool {
+        if let Some(idx) = self.index(*pos) {
+            (self.bits[idx >> 6] & (1u64 << (idx & 63))) != 0
+        } else {
+            self.extra.contains(pos)
+        }
+    }
+
+    #[inline]
+    pub fn insert(&mut self, pos: [i32; 3]) -> bool {
+        if let Some(idx) = self.index(pos) {
+            let word = &mut self.bits[idx >> 6];
+            let mask = 1u64 << (idx & 63);
+            if (*word & mask) == 0 {
+                *word |= mask;
+                self.count += 1;
+                true
+            } else {
+                false
+            }
+        } else if self.extra.insert(pos) {
+            self.count += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.bits.clear();
+        self.dims = [0, 0, 0];
+        self.extra.clear();
+        self.count = 0;
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
+/// Reusable A* heap/maps stored per room to avoid repeated allocations every bot repath.
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub struct AstarNode {
+    pub f: i32,
+    pub g: i32,
+    pub pos: [i32; 3],
+}
+
+impl Ord for AstarNode {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.f.cmp(&self.f).then_with(|| other.g.cmp(&self.g))
+    }
+}
+
+impl PartialOrd for AstarNode {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Default)]
+pub struct AstarScratch {
+    pub open: BinaryHeap<AstarNode>,
+    pub g_score: HashMap<[i32; 3], i32>,
+    pub came_from: HashMap<[i32; 3], [i32; 3]>,
+}
+
+impl AstarScratch {
+    pub fn clear(&mut self) {
+        self.open.clear();
+        self.g_score.clear();
+        self.came_from.clear();
     }
 }
 
@@ -370,6 +506,7 @@ impl MapConfig {
         let raw = match map_id {
             "autumn_garden_4x5" => crate::builtin_maps::AUTUMN_GARDEN_CONFIG,
             "twin_castle_2x4" => crate::builtin_maps::TWIN_CASTLE_CONFIG,
+            "shattered_glacier_4x5" => crate::builtin_maps::SHATTERED_GLACIER_CONFIG,
             _ => return None,
         };
         serde_json::from_str(raw).ok()
@@ -470,17 +607,14 @@ impl MapConfig {
     }
 }
 
-/// Hotbar slots for lobby jump items.
 pub const HUB_ITEM_MENU: usize = 0;
 pub const HUB_ITEM_BEDWARS: usize = 4;
 pub const HUB_ITEM_SURVIVAL: usize = 8;
 
-/// XP currency conversion rates (auto-converted on pickup into `exp_level`).
 pub const XP_PER_IRON: u32 = 1;
 pub const XP_PER_GOLD: u32 = 4;
 pub const XP_PER_EMERALD: u32 = 16;
 
-/// Which zone a player currently belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerZone {
     Lobby,
@@ -488,20 +622,18 @@ pub enum PlayerZone {
     Bedwars,
 }
 
-/// Unified damage/kill attribution across human players and AI bots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attacker {
     Player(u128),
     Bot(usize),
 }
 
-/// The 4 BedWars teams placed symmetrically around `(0, 0)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TeamColor {
-    Red = 0,    // East (+X)
-    Blue = 1,   // South (+Z)
-    Green = 2,  // West (-X)
-    Yellow = 3, // North (-Z)
+    Red = 0,
+    Blue = 1,
+    Green = 2,
+    Yellow = 3,
 }
 
 impl TeamColor {
@@ -576,7 +708,6 @@ impl TeamColor {
         }
     }
 
-    /// Note: Green intentionally uses `lime_stained_glass` for higher contrast against terrain.
     pub fn glass_block(self) -> &'static str {
         match self {
             Self::Red => "minecraft:red_stained_glass",
@@ -606,6 +737,11 @@ pub enum GamePhase {
     Countdown,
     Running,
     Ending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrapKind {
+    Blindness,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -694,18 +830,16 @@ pub struct BotState {
     pub eliminated: bool,
     pub respawn_ticks: u32,
     pub pos: [f64; 3],
+    pub last_sent_pos: [f64; 3],
+    pub last_sent_yaw: f32,
     pub bed_mine_ticks: u32,
     pub wall_break_ticks: u32,
     pub wall_target: Option<[i32; 3]>,
-    /// Sword tier: 0=wood, 1=stone, 2=iron, 3=diamond, 4=netherite
     pub tier: u8,
-    /// Armor tier: 0=leather, 1=chainmail, 2=iron, 3=diamond, 4=netherite
     pub armor_tier: u8,
-    /// Virtual tool tiers (0=none, 1=wood, 2=stone, 3=iron, 4=diamond, 5=netherite); lost on death!
     pub pick_tier: u8,
     pub axe_tier: u8,
     pub has_shears: bool,
-    /// Lightweight virtual economy (no home pickup; 25% passive base pool + low-priority mid pickup + 0.7x kill XP).
     pub xp: f64,
     pub diamonds: u32,
     pub wool_stock: u32,
@@ -727,6 +861,7 @@ pub struct BotState {
     pub strafe_sign: f64,
     pub hit_count: u32,
     pub path: VecDeque<[i32; 3]>,
+    pub last_goal_cell: Option<[i32; 3]>,
     pub path_cooldown: u32,
     pub stuck_ticks: u32,
     pub stuck_anchor: [f64; 3],
@@ -737,7 +872,6 @@ pub struct BotState {
     pub last_held_item: &'static str,
 }
 
-/// Active flying Bridge Egg laying a 2-wide team wool bridge behind it.
 #[derive(Clone, Debug)]
 pub struct BridgeEgg {
     pub team: TeamColor,
@@ -768,6 +902,7 @@ pub enum NpcKind {
 pub enum MenuKind {
     HubSelector,
     BedwarsMapSelector,
+    RoomSelector,
     TeamSelector,
     ItemShop(ShopTab),
     UpgradeShop,
@@ -781,6 +916,7 @@ pub enum ShopTab {
     Tools = 3,
     Ranged = 4,
     Utility = 5,
+    Potions = 6,
 }
 
 #[derive(Clone, Debug)]
@@ -799,7 +935,7 @@ pub enum PendingAction {
     UseBridgeEgg(u128),
     UseRescuePlatform(u128),
     UseReturnScroll(u128),
-    SpawnTnt([i32; 3], Attacker),
+    SpawnTnt(String, [i32; 3], Attacker),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -815,7 +951,6 @@ pub struct SavedSurvivalState {
     pub exhaustion: f32,
     pub exp_level: i32,
     pub exp_points: i32,
-    /// Progress bar fraction `[0.0, 1.0)` toward next level (added in v0.3.0; avoids `exp.total` bug).
     pub exp_progress: Option<f32>,
     pub selected_slot: usize,
     pub inventory_snbt: Vec<(u32, String)>,
@@ -824,7 +959,6 @@ pub struct SavedSurvivalState {
     pub respawn_pos: Option<[i32; 3]>,
     pub respawn_yaw: f32,
     pub respawn_forced: bool,
-    /// Optional active status effects `(effect_id, duration, amplifier)` preserved across Hub jumps.
     pub effects: Vec<(String, i32, i32)>,
     pub fire_ticks: Option<i32>,
     pub fall_distance: Option<f64>,
@@ -869,9 +1003,9 @@ pub struct PlayerRecord {
     pub bw_wins: u32,
     pub bw_kills: u32,
     pub bw_beds: u32,
-    /// Cached signed skin `textures` property (local save only, never bundled in `.hmod` or Git).
     pub profile_textures_value: Option<String>,
     pub profile_textures_signature: Option<String>,
+    pub lang_pref: LangPref,
 }
 
 #[derive(Clone, Debug)]
@@ -893,11 +1027,10 @@ pub struct ShowcaseSummary {
     pub textures_signature: Option<String>,
 }
 
-/// Deferred host actions queued while `STATE` mutex is held, executed after releasing the lock
-/// so callbacks (`living_incoming_damage`, `living_death`) never hit `try_lock_state() == None`.
 #[derive(Clone, Debug)]
 pub enum DeferredHostAction {
     HurtPlayer {
+        room_id: String,
         victim: u128,
         attacker_tag: String,
         attacker_entity_id: Option<u32>,
@@ -908,6 +1041,7 @@ pub enum DeferredHostAction {
         kb_y: f64,
     },
     DamageBot {
+        room_id: String,
         attacker_tag: String,
         target_tag: String,
         target_entity_id: Option<u32>,
@@ -922,23 +1056,16 @@ pub enum DeferredHostAction {
     RunCommand(String),
 }
 
-pub struct ModState {
-    pub lobby_open: bool,
-    pub lobby_built: bool,
+/// Completely isolated per-room BedWars state (`horizon_bedwars:arena` or `horizon_bedwars:arena/r{n}`).
+pub struct RoomState {
+    pub room_id: String,
+    pub level_id: String,
+    pub is_default: bool,
     pub arena_open: bool,
     pub arena_built: bool,
     pub building_world: bool,
-    pub hub_config: HubConfig,
-    pub active_hub_id: String,
-    pub hub_config_loaded: bool,
-    pub hub_prev_clear_bounds: Option<([i32; 3], [i32; 3])>,
-    pub hub_forceload_bounds: Option<([i32; 3], [i32; 3])>,
-    pub hub_forceload_union: Option<([i32; 3], [i32; 3])>,
-    pub cached_hub_sig: Option<String>,
-    pub hub_import_lines: Vec<String>,
-    pub hub_import_cursor: usize,
-    pub hub_import_active: bool,
-    pub hub_import_last_pct: u32,
+
+    pub rule_overrides: RoomRuleOverrides,
     pub map_config: MapConfig,
     pub active_map_id: String,
     pub prev_clear_bounds: Option<([i32; 3], [i32; 3])>,
@@ -947,188 +1074,169 @@ pub struct ModState {
     pub cached_map_sig: Option<String>,
     pub map_config_loaded: bool,
 
-    // Chunked arena map import state
     pub import_lines: Vec<String>,
     pub import_cursor: usize,
     pub import_active: bool,
     pub import_last_pct: u32,
 
-    pub tick: u64,
     pub phase: GamePhase,
     pub phase_ticks: u32,
     pub elapsed_ticks: u64,
     pub solo_practice_mode: bool,
     pub winner: Option<TeamColor>,
+    pub auto_bed_broken: bool,
+    pub empty_ticks: u32,
 
     pub diamond_timer: u32,
     pub emerald_timer: u32,
     pub last_gen_tier: u32,
     pub gen_scaling_override: Option<GenScaleConfig>,
     pub heal_pool_timer: u32,
-    pub sidebar_timer: u32,
+    pub trap_check_timer: u32,
     pub xp_timer: u32,
-    pub npc_drift_timer: u32,
-    pub showcase_refresh_needed: bool,
     pub fireball_cooldown: HashMap<u128, u64>,
     pub egg_cooldown: HashMap<u128, u64>,
     pub rescue_cooldown: HashMap<u128, u64>,
     pub return_scroll_cooldown: HashMap<u128, u64>,
-    /// `(anchor_pos, remaining_ticks, interrupted_flag)` for active 5s Return Scroll channels.
+    pub start_vote_cooldown: HashMap<u128, u64>,
     pub active_recalls: HashMap<u128, ([f64; 3], u32, bool)>,
 
-    pub zones: HashMap<u128, PlayerZone>,
     pub players: HashMap<u128, BedwarsPlayer>,
+    pub ready_players: HashSet<u128>,
     pub teams: [TeamState; 4],
+    pub trap_queues: [Vec<TrapKind>; 4],
+    pub trap_last_trigger_tick: [Option<u64>; 4],
+
     pub placed_blocks: HashSet<[i32; 3]>,
     pub placed_water_blocks: HashSet<[i32; 3]>,
     pub original_water_blocks: HashSet<[i32; 3]>,
-    pub solid_blocks: HashSet<[i32; 3]>,
+    pub solid_blocks: SolidVoxelGrid,
+    pub placed_dirty: bool,
+    pub last_saved_placed_nonzero: bool,
+
     pub last_attacker: HashMap<u128, (Attacker, u64)>,
     pub last_human_assist: HashMap<u128, (u128, u64)>,
-    pub entity_id_to_uuid: HashMap<u32, u128>,
     pub projectile_owner: HashMap<u32, (Attacker, u64)>,
     pub active_fireballs: HashMap<u32, (Attacker, [f64; 3], u64)>,
     pub recent_fireball_blasts: Vec<([f64; 3], u64)>,
+    pub pending_fire_clears: Vec<([f64; 3], i32)>,
     pub active_tnt: Vec<([f64; 3], Attacker, u64)>,
     pub next_proj_seq: u64,
     pub pending_fireball_spawns: Vec<(String, Attacker, u64)>,
     pub pending_arrow_spawns: Vec<(String, Attacker, u64)>,
 
-    pub lobby_npcs: Vec<NpcInfo>,
     pub arena_npcs: Vec<NpcInfo>,
-    pub showcase_entity_ids: HashSet<u32>,
-
-    pub open_menus: HashMap<u128, OpenMenu>,
-    pub pending_actions: Vec<PendingAction>,
-    pub deferred_host_actions: Vec<DeferredHostAction>,
-    pub player_records: HashMap<u128, PlayerRecord>,
-    pub corrupt_records: HashSet<u128>,
-    pub corrupt_backed_up: HashSet<u128>,
-    pub cached_map_list: Vec<CachedMapMeta>,
-    pub cached_map_list_tick: u64,
-    pub cached_showcase_summaries: Vec<ShowcaseSummary>,
-    pub cached_showcase_loaded: bool,
-
     pub bots: Vec<BotState>,
     pub team_size: u8,
     pub ai_enabled: bool,
     pub fill_player_team: bool,
     pub bot_timer: u32,
+    pub bot_repath_cursor: usize,
     pub bot_tick_pending: bool,
     pub bot_heal_pending: bool,
-    pub npc_snap_pending_lobby: bool,
     pub npc_snap_pending_arena: bool,
     pub bridge_eggs: Vec<BridgeEgg>,
     pub rescue_blocks: Vec<([i32; 3], &'static str, u64)>,
     pub arena_reset_dirty: bool,
-    pub last_saved_placed_nonzero: bool,
+
+    pub astar_scratch: AstarScratch,
+    pub sidebar_sig_cache: HashMap<u128, u64>,
 }
 
-impl Default for ModState {
-    fn default() -> Self {
+impl RoomState {
+    pub fn new(
+        room_id: String,
+        level_id: String,
+        is_default: bool,
+        map_id: String,
+        map_config: MapConfig,
+        global_cfg: &ServerConfig,
+    ) -> Self {
         Self {
-            lobby_open: false,
-            lobby_built: false,
+            room_id,
+            level_id,
+            is_default,
             arena_open: false,
             arena_built: false,
             building_world: false,
-            hub_config: HubConfig::default_hub(),
-            active_hub_id: DEFAULT_HUB_ID.to_string(),
-            hub_config_loaded: false,
-            hub_prev_clear_bounds: None,
-            hub_forceload_bounds: None,
-            hub_forceload_union: None,
-            cached_hub_sig: None,
-            hub_import_lines: Vec::new(),
-            hub_import_cursor: 0,
-            hub_import_active: false,
-            hub_import_last_pct: 0,
-            map_config: MapConfig::default_map(),
-            active_map_id: DEFAULT_MAP_ID.to_string(),
+            rule_overrides: RoomRuleOverrides::default(),
+            map_config,
+            active_map_id: map_id,
             prev_clear_bounds: None,
             arena_forceload_bounds: None,
             arena_forceload_union: None,
             cached_map_sig: None,
-            map_config_loaded: false,
+            map_config_loaded: !is_default,
             import_lines: Vec::new(),
             import_cursor: 0,
             import_active: false,
             import_last_pct: 0,
-            tick: 0,
             phase: GamePhase::Waiting,
             phase_ticks: 0,
             elapsed_ticks: 0,
             solo_practice_mode: false,
             winner: None,
+            auto_bed_broken: false,
+            empty_ticks: 0,
             diamond_timer: 0,
             emerald_timer: 0,
             last_gen_tier: 0,
             gen_scaling_override: None,
             heal_pool_timer: 0,
-            sidebar_timer: 0,
+            trap_check_timer: 0,
             xp_timer: 0,
-            npc_drift_timer: 0,
-            showcase_refresh_needed: true,
             fireball_cooldown: HashMap::new(),
             egg_cooldown: HashMap::new(),
             rescue_cooldown: HashMap::new(),
             return_scroll_cooldown: HashMap::new(),
+            start_vote_cooldown: HashMap::new(),
             active_recalls: HashMap::new(),
-            zones: HashMap::new(),
             players: HashMap::new(),
+            ready_players: HashSet::new(),
             teams: [
                 TeamState::new(TeamColor::Red),
                 TeamState::new(TeamColor::Blue),
                 TeamState::new(TeamColor::Green),
                 TeamState::new(TeamColor::Yellow),
             ],
+            trap_queues: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            trap_last_trigger_tick: [None; 4],
             placed_blocks: HashSet::new(),
             placed_water_blocks: HashSet::new(),
             original_water_blocks: HashSet::new(),
-            solid_blocks: HashSet::new(),
+            solid_blocks: SolidVoxelGrid::default(),
+            placed_dirty: false,
+            last_saved_placed_nonzero: is_default,
             last_attacker: HashMap::new(),
             last_human_assist: HashMap::new(),
-            entity_id_to_uuid: HashMap::new(),
             projectile_owner: HashMap::new(),
             active_fireballs: HashMap::new(),
             recent_fireball_blasts: Vec::new(),
+            pending_fire_clears: Vec::new(),
             active_tnt: Vec::new(),
             next_proj_seq: 1,
             pending_fireball_spawns: Vec::new(),
             pending_arrow_spawns: Vec::new(),
-            lobby_npcs: Vec::new(),
             arena_npcs: Vec::new(),
-            showcase_entity_ids: HashSet::new(),
-            open_menus: HashMap::new(),
-            pending_actions: Vec::new(),
-            deferred_host_actions: Vec::new(),
-            player_records: HashMap::new(),
-            corrupt_records: HashSet::new(),
-            corrupt_backed_up: HashSet::new(),
-            cached_map_list: Vec::new(),
-            cached_map_list_tick: 0,
-            cached_showcase_summaries: Vec::new(),
-            cached_showcase_loaded: false,
             bots: Vec::new(),
-            team_size: 2,
-            ai_enabled: true,
-            fill_player_team: false,
+            team_size: global_cfg.ai_default_team_size,
+            ai_enabled: global_cfg.ai_enabled,
+            fill_player_team: global_cfg.ai_fill_player_team,
             bot_timer: 0,
+            bot_repath_cursor: 0,
             bot_tick_pending: false,
             bot_heal_pending: false,
-            npc_snap_pending_lobby: false,
             npc_snap_pending_arena: false,
             bridge_eggs: Vec::new(),
             rescue_blocks: Vec::new(),
             arena_reset_dirty: false,
-            last_saved_placed_nonzero: true,
+            astar_scratch: AstarScratch::default(),
+            sidebar_sig_cache: HashMap::new(),
         }
     }
-}
 
-impl ModState {
-    pub fn reset_for_server_start(&mut self) {
-        *self = Self::default();
+    pub fn effective_rules(&self, global: &ServerConfig) -> ServerConfig {
+        self.rule_overrides.resolve(global)
     }
 
     pub fn team_state(&self, team: TeamColor) -> &TeamState {
@@ -1161,12 +1269,23 @@ impl ModState {
         set
     }
 
-    pub fn count_in_zone(&self, zone: PlayerZone) -> usize {
-        self.zones.values().filter(|&&z| z == zone).count()
-    }
-
+    #[inline]
     pub fn is_solid(&self, pos: [i32; 3]) -> bool {
         self.solid_blocks.contains(&pos) || self.placed_blocks.contains(&pos)
+    }
+
+    pub fn mark_placed(&mut self, pos: [i32; 3]) {
+        if self.placed_blocks.insert(pos) {
+            self.placed_dirty = true;
+        }
+    }
+
+    pub fn unmark_placed(&mut self, pos: &[i32; 3]) -> bool {
+        let removed = self.placed_blocks.remove(pos);
+        if removed {
+            self.placed_dirty = true;
+        }
+        removed
     }
 
     pub fn team_of_bed(&self, pos: [i32; 3]) -> Option<TeamColor> {
@@ -1195,38 +1314,28 @@ impl ModState {
         best
     }
 
-    pub fn active_gen_scaling(&self) -> &GenScaleConfig {
-        self.gen_scaling_override.as_ref().unwrap_or(&self.map_config.gen_scaling)
+    pub fn active_gen_scaling(&self, global: &ServerConfig) -> GenScaleConfig {
+        self.gen_scaling_override
+            .clone()
+            .unwrap_or_else(|| GenScaleConfig::from_server_config(global))
     }
 
-    pub fn gen_base_tier(&self) -> u32 {
-        self.active_gen_scaling().tier(self.elapsed_ticks)
+    pub fn gen_base_tier(&self, global: &ServerConfig) -> u32 {
+        self.active_gen_scaling(global).tier(self.elapsed_ticks)
     }
 
-    pub fn gen_base_multiplier(&self) -> f64 {
-        self.active_gen_scaling().multiplier(self.elapsed_ticks)
+    pub fn gen_base_multiplier(&self, global: &ServerConfig) -> f64 {
+        self.active_gen_scaling(global).multiplier(self.elapsed_ticks)
     }
 
-    pub fn diamond_interval_ticks(&self) -> u32 {
-        let base = 500.0;
-        ((base / self.gen_base_multiplier()).round() as u32).max(40)
+    pub fn diamond_interval_ticks(&self, global: &ServerConfig) -> u32 {
+        let base = self.rule_overrides.diamond_base_ticks.unwrap_or(global.diamond_base_ticks) as f64;
+        ((base / self.gen_base_multiplier(global)).round() as u32).max(40)
     }
 
-    /// v0.3.0: center emerald 1.0x rate raised to 4x previous speed (800 -> 200 ticks = 10s/emerald at 1.0x).
-    pub fn emerald_interval_ticks(&self) -> u32 {
-        let base = 200.0;
-        ((base / self.gen_base_multiplier()).round() as u32).max(20)
-    }
-
-    pub fn team_of_chest(&self, pos: [i32; 3]) -> Option<TeamColor> {
-        for t in self.map_config.enabled_teams() {
-            if let Some(tc) = self.map_config.team(t) {
-                if tc.resolved_team_chest().pos == pos {
-                    return Some(t);
-                }
-            }
-        }
-        None
+    pub fn emerald_interval_ticks(&self, global: &ServerConfig) -> u32 {
+        let base = self.rule_overrides.emerald_base_ticks.unwrap_or(global.emerald_base_ticks) as f64;
+        ((base / self.gen_base_multiplier(global)).round() as u32).max(40)
     }
 
     pub fn max_team_size(&self) -> u8 {
@@ -1235,6 +1344,10 @@ impl ModState {
 
     pub fn effective_team_size(&self) -> u8 {
         self.team_size.clamp(1, self.max_team_size())
+    }
+
+    pub fn max_room_players(&self) -> usize {
+        self.map_config.enabled_teams().len() * self.max_team_size() as usize
     }
 
     pub fn check_winner(&self) -> Option<TeamColor> {
@@ -1249,19 +1362,9 @@ impl ModState {
         }
     }
 
-    pub fn npc_kind(&self, entity_id: u32) -> Option<NpcKind> {
-        self.lobby_npcs
-            .iter()
-            .chain(self.arena_npcs.iter())
-            .find(|n| n.entity_id == entity_id)
-            .map(|n| n.kind)
-    }
-
     pub fn clear_attackers_for_player(&mut self, uuid: u128) {
-        self.last_attacker.remove(&uuid);
-        self.last_human_assist.remove(&uuid);
-        self.last_attacker.retain(|_, (a, _)| *a != Attacker::Player(uuid));
-        self.last_human_assist.retain(|_, (u, _)| *u != uuid);
+        self.last_attacker.retain(|k, (a, _)| *k != uuid && *a != Attacker::Player(uuid));
+        self.last_human_assist.retain(|k, (u, _)| *k != uuid && *u != uuid);
         for bot in &mut self.bots {
             if bot.last_attacker.is_some_and(|(a, _)| a == Attacker::Player(uuid)) {
                 bot.last_attacker = None;
@@ -1270,5 +1373,211 @@ impl ModState {
                 bot.prev_human_attacker = None;
             }
         }
+    }
+
+    pub fn npc_kind(&self, entity_id: u32) -> Option<NpcKind> {
+        self.arena_npcs
+            .iter()
+            .find(|n| n.entity_id == entity_id)
+            .map(|n| n.kind)
+    }
+
+    pub fn team_of_chest(&self, pos: [i32; 3]) -> Option<TeamColor> {
+        for t in self.map_config.enabled_teams() {
+            if let Some(tc) = self.map_config.team(t) {
+                if tc.resolved_team_chest().pos == pos {
+                    return Some(t);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn clear_combat_and_timers(&mut self) {
+        self.elapsed_ticks = 0;
+        self.diamond_timer = 0;
+        self.emerald_timer = 0;
+        self.last_gen_tier = 0;
+        self.heal_pool_timer = 0;
+        self.trap_check_timer = 0;
+        self.xp_timer = 0;
+        self.bot_timer = 0;
+        self.bot_repath_cursor = 0;
+        self.bot_tick_pending = false;
+        self.bot_heal_pending = false;
+        self.auto_bed_broken = false;
+        self.winner = None;
+        self.trap_queues = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        self.trap_last_trigger_tick = [None; 4];
+        self.last_attacker.clear();
+        self.last_human_assist.clear();
+        self.projectile_owner.clear();
+        self.active_fireballs.clear();
+        self.recent_fireball_blasts.clear();
+        self.pending_fire_clears.clear();
+        self.active_tnt.clear();
+        self.pending_fireball_spawns.clear();
+        self.pending_arrow_spawns.clear();
+        self.bridge_eggs.clear();
+        self.rescue_blocks.clear();
+        self.fireball_cooldown.clear();
+        self.egg_cooldown.clear();
+        self.rescue_cooldown.clear();
+        self.return_scroll_cooldown.clear();
+        self.start_vote_cooldown.clear();
+        self.active_recalls.clear();
+        self.ready_players.clear();
+        self.sidebar_sig_cache.clear();
+    }
+}
+
+/// Global singleton holding Hub/Lobby, ServerConfig, player records, and multi-room routing tables.
+pub struct HubState {
+    pub lobby_open: bool,
+    pub lobby_built: bool,
+    pub hub_config: HubConfig,
+    pub active_hub_id: String,
+    pub hub_config_loaded: bool,
+    pub hub_prev_clear_bounds: Option<([i32; 3], [i32; 3])>,
+    pub hub_forceload_bounds: Option<([i32; 3], [i32; 3])>,
+    pub hub_forceload_union: Option<([i32; 3], [i32; 3])>,
+    pub cached_hub_sig: Option<String>,
+    pub hub_import_lines: Vec<String>,
+    pub hub_import_cursor: usize,
+    pub hub_import_active: bool,
+    pub hub_import_last_pct: u32,
+    pub lobby_npcs: Vec<NpcInfo>,
+    pub showcase_entity_ids: HashSet<u32>,
+    pub showcase_refresh_needed: bool,
+    pub npc_snap_pending_lobby: bool,
+
+    pub config: ServerConfig,
+    pub config_loaded: bool,
+    pub config_corrupt: bool,
+
+    pub tick: u64,
+    pub sidebar_timer: u32,
+    pub npc_drift_timer: u32,
+
+    pub zones: HashMap<u128, PlayerZone>,
+    pub player_room: HashMap<u128, String>,
+    pub arena_dim_to_room: HashMap<String, String>,
+    pub rooms: BTreeMap<String, RoomState>,
+    pub next_room_seq: u32,
+
+    pub entity_id_to_uuid: HashMap<u32, u128>,
+    pub open_menus: HashMap<u128, OpenMenu>,
+    pub lobby_sidebar_sig_cache: HashMap<u128, u64>,
+    pub pending_actions: Vec<PendingAction>,
+    pub deferred_host_actions: Vec<DeferredHostAction>,
+    pub player_records: HashMap<u128, PlayerRecord>,
+    pub corrupt_records: HashSet<u128>,
+    pub corrupt_backed_up: HashSet<u128>,
+    pub cached_map_list: Vec<CachedMapMeta>,
+    pub cached_map_list_tick: u64,
+    pub cached_showcase_summaries: Vec<ShowcaseSummary>,
+    pub cached_showcase_loaded: bool,
+}
+
+impl Default for HubState {
+    fn default() -> Self {
+        let config = ServerConfig::default();
+        let default_map = MapConfig::default_map();
+        let default_room = RoomState::new(
+            DEFAULT_ROOM_ID.to_string(),
+            DEFAULT_ARENA_LEVEL.to_string(),
+            true,
+            DEFAULT_MAP_ID.to_string(),
+            default_map,
+            &config,
+        );
+        let mut rooms = BTreeMap::new();
+        rooms.insert(DEFAULT_ROOM_ID.to_string(), default_room);
+        let mut arena_dim_to_room = HashMap::new();
+        arena_dim_to_room.insert(DEFAULT_ARENA_LEVEL.to_string(), DEFAULT_ROOM_ID.to_string());
+        Self {
+            lobby_open: false,
+            lobby_built: false,
+            hub_config: HubConfig::default_hub(),
+            active_hub_id: DEFAULT_HUB_ID.to_string(),
+            hub_config_loaded: false,
+            hub_prev_clear_bounds: None,
+            hub_forceload_bounds: None,
+            hub_forceload_union: None,
+            cached_hub_sig: None,
+            hub_import_lines: Vec::new(),
+            hub_import_cursor: 0,
+            hub_import_active: false,
+            hub_import_last_pct: 0,
+            lobby_npcs: Vec::new(),
+            showcase_entity_ids: HashSet::new(),
+            showcase_refresh_needed: true,
+            npc_snap_pending_lobby: false,
+            config,
+            config_loaded: false,
+            config_corrupt: false,
+            tick: 0,
+            sidebar_timer: 0,
+            npc_drift_timer: 0,
+            zones: HashMap::new(),
+            player_room: HashMap::new(),
+            arena_dim_to_room,
+            rooms,
+            next_room_seq: 2,
+            entity_id_to_uuid: HashMap::new(),
+            open_menus: HashMap::new(),
+            lobby_sidebar_sig_cache: HashMap::new(),
+            pending_actions: Vec::new(),
+            deferred_host_actions: Vec::new(),
+            player_records: HashMap::new(),
+            corrupt_records: HashSet::new(),
+            corrupt_backed_up: HashSet::new(),
+            cached_map_list: Vec::new(),
+            cached_map_list_tick: 0,
+            cached_showcase_summaries: Vec::new(),
+            cached_showcase_loaded: false,
+        }
+    }
+}
+
+impl HubState {
+    pub fn reset_for_server_start(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn count_in_zone(&self, zone: PlayerZone) -> usize {
+        self.zones.values().filter(|&&z| z == zone).count()
+    }
+
+    pub fn room_id_for_dim(&self, dim: &str) -> Option<&str> {
+        self.arena_dim_to_room.get(dim).map(String::as_str)
+    }
+
+    pub fn room_id_for_player(&self, uuid: u128) -> Option<&str> {
+        self.player_room.get(&uuid).map(String::as_str)
+    }
+
+    pub fn default_room_mut(&mut self) -> &mut RoomState {
+        self.rooms
+            .get_mut(DEFAULT_ROOM_ID)
+            .expect("default room always exists")
+    }
+
+    pub fn lobby_npc_kind(&self, entity_id: u32) -> Option<NpcKind> {
+        self.lobby_npcs
+            .iter()
+            .find(|n| n.entity_id == entity_id)
+            .map(|n| n.kind)
+    }
+
+    pub fn room_ids(&self) -> Vec<String> {
+        self.rooms.keys().cloned().collect()
+    }
+
+    pub fn lang_pref(&self, uuid: u128) -> LangPref {
+        self.player_records
+            .get(&uuid)
+            .map(|r| r.lang_pref)
+            .unwrap_or(LangPref::Auto)
     }
 }

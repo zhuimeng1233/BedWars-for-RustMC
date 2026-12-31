@@ -1,13 +1,14 @@
 //! Configurable Lobby Hub (`horizon_bedwars:lobby`), Player Showcase & Leaderboards (with cached player skins!),
-//! NPC drift auto-recovery, and mode switching (`Survival <-> Lobby <-> BedWars`).
+//! single-snapshot NPC drift auto-recovery, and mode switching (`Survival <-> Lobby <-> BedWars`).
 use crate::arena::{
     block_matches, clear_old_npcs, cmd_ok, fnv1a_hash, refresh_npc_ids, set_block,
-    spawn_frozen_villager, validate_rle_line,
+    spawn_frozen_villager, spawn_frozen_villager_tags, validate_rle_line,
 };
+use crate::i18n::{Lang, resolve_lang, tr};
 use crate::keys;
 use crate::model::{
-    ARENA_LEVEL, DEFAULT_HUB_ID, FIXED_DAY_TICKS, GamePhase, HUB_ITEM_BEDWARS, HUB_ITEM_MENU,
-    HUB_ITEM_SURVIVAL, HubConfig, LOBBY_LEVEL, ModState, PlayerZone,
+    DEFAULT_HUB_ID, FIXED_DAY_TICKS, GamePhase, HUB_ITEM_BEDWARS, HUB_ITEM_MENU, HUB_ITEM_SURVIVAL,
+    HubConfig, HubState, LOBBY_LEVEL, PlayerZone, RoomState,
 };
 use crate::storage::{
     clear_player_completely, find_level, load_showcase_summaries, restore_survival,
@@ -36,7 +37,9 @@ fn expected_hub_signature(host: &dyn ServerHost, hub_id: &str, cfg: &HubConfig) 
     let cfg_bytes = ConfigPath::new(&format!("hubs/{hub_id}/config.json"))
         .ok()
         .and_then(|p| host.world_data_files().read(&p).ok())
-        .or_else(|| (hub_id == DEFAULT_HUB_ID).then(|| crate::builtin_hub::DEFAULT_HUB_CONFIG.as_bytes().to_vec()))
+        .or_else(|| {
+            (hub_id == DEFAULT_HUB_ID).then(|| crate::builtin_hub::DEFAULT_HUB_CONFIG.as_bytes().to_vec())
+        })
         .unwrap_or_default();
     let rle_bytes = read_hub_rle(host, hub_id).map(|s| s.into_bytes()).unwrap_or_default();
     let mut h = fnv1a_hash(&cfg_bytes);
@@ -242,7 +245,7 @@ fn write_hub_marker(host: &dyn ServerHost, hub_id: &str, sig: &str) {
     }
 }
 
-fn hold_lobby_players_for_rebuild(host: &mut dyn ServerHost, state: &mut ModState) {
+fn hold_lobby_players_for_rebuild(host: &mut dyn ServerHost, state: &mut HubState) {
     let (sp, rot) = state.hub_config.spawn_pos();
     let lobby_uuids: Vec<u128> = state
         .zones
@@ -258,7 +261,7 @@ fn hold_lobby_players_for_rebuild(host: &mut dyn ServerHost, state: &mut ModStat
     }
 }
 
-pub fn switch_hub(host: &mut dyn ServerHost, state: &mut ModState, hub_id: &str) -> Result<String, String> {
+pub fn switch_hub(host: &mut dyn ServerHost, state: &mut HubState, hub_id: &str) -> Result<String, String> {
     if !keys::is_safe_slug(hub_id) {
         return Err(format!("非法大厅 ID '{hub_id}'（仅允许小写字母、数字、_、-）"));
     }
@@ -292,12 +295,12 @@ pub fn switch_hub(host: &mut dyn ServerHost, state: &mut ModState, hub_id: &str)
     Ok(format!("正在切换大厅至 {} ({hub_id})...", new_cfg.display_name))
 }
 
-pub fn rebuild_lobby(host: &mut dyn ServerHost, state: &mut ModState) {
+pub fn rebuild_lobby(host: &mut dyn ServerHost, state: &mut HubState) {
     let id = state.active_hub_id.clone();
     let _ = switch_hub(host, state, &id);
 }
 
-fn finish_lobby_setup(host: &mut dyn ServerHost, state: &mut ModState) {
+fn finish_lobby_setup(host: &mut dyn ServerHost, state: &mut HubState) {
     let radius = state.hub_config.entity_radius();
     let (sp, rot) = state.hub_config.spawn_pos();
     let _ = host.commands().run_command(&format!(
@@ -312,8 +315,6 @@ fn finish_lobby_setup(host: &mut dyn ServerHost, state: &mut ModState) {
     }
     refresh_npc_ids(host, LOBBY_LEVEL, &mut state.lobby_npcs);
     refresh_showcase(host, state);
-
-    // Do NOT run `time set noon` globally (shares clock with Survival Overworld).
     state.lobby_built = true;
 
     let lobby_uuids: Vec<u128> = state
@@ -322,11 +323,14 @@ fn finish_lobby_setup(host: &mut dyn ServerHost, state: &mut ModState) {
         .filter_map(|(&u, &z)| (z == PlayerZone::Lobby).then_some(u))
         .collect();
     for u in lobby_uuids {
+        let lang = resolve_lang(host, state.lang_pref(u), u);
         if let Some(p) = host.player(u) {
             let _ = p.entity().teleport_to_level(host, LOBBY_LEVEL, sp, Some(rot));
             let _ = p.set_game_mode(host, GameMode::Adventure);
-            let _ = p.set_time(host, FIXED_DAY_TICKS, false);
-            give_lobby_items(host, p);
+            if state.config.always_noon {
+                let _ = p.set_time(host, FIXED_DAY_TICKS, false);
+            }
+            give_lobby_items(host, p, lang);
         }
     }
 
@@ -343,7 +347,7 @@ fn finish_lobby_setup(host: &mut dyn ServerHost, state: &mut ModState) {
     );
 }
 
-pub fn build_lobby(host: &mut dyn ServerHost, state: &mut ModState) -> bool {
+pub fn build_lobby(host: &mut dyn ServerHost, state: &mut HubState) -> bool {
     if !state.hub_config_loaded {
         let id = load_active_hub_id(host);
         if let Some(cfg) = load_hub_config_by_id(host, &id) {
@@ -365,17 +369,21 @@ pub fn build_lobby(host: &mut dyn ServerHost, state: &mut ModState) -> bool {
     }
     let desired_fl = (cmin, cmax);
     if state.hub_forceload_union != Some(desired_fl) {
-        cmd_ok(
+        if cmd_ok(
             host,
             &format!("execute in {LOBBY_LEVEL} run forceload add {} {} {} {}", cmin[0], cmin[2], cmax[0], cmax[2]),
-        );
-        state.hub_forceload_union = Some(desired_fl);
+        ) {
+            state.hub_forceload_union = Some(desired_fl);
+        }
     }
 
     let (sp, _) = state.hub_config.spawn_pos();
     let probe = [sp[0].floor() as i32, (sp[1] - 1.0).floor() as i32, sp[2].floor() as i32];
     let _ = set_block(host, LOBBY_LEVEL, probe, "minecraft:sea_lantern");
     if !block_matches(host, LOBBY_LEVEL, probe, "minecraft:sea_lantern") {
+        if state.tick > 0 && state.tick % 40 == 0 {
+            state.hub_forceload_union = None;
+        }
         if state.tick <= 5 || state.tick % 20 == 0 {
             let _ = host.messages().console_log(
                 "horizon_bedwars",
@@ -462,12 +470,10 @@ pub fn build_lobby(host: &mut dyn ServerHost, state: &mut ModState) -> bool {
 
     let total = state.hub_import_lines.len().max(1);
     let end = (state.hub_import_cursor + HUB_FILLS_PER_TICK).min(state.hub_import_lines.len());
-    state.building_world = true;
     for i in state.hub_import_cursor..end {
         let cmd = format!("execute in {LOBBY_LEVEL} run fill {} replace", state.hub_import_lines[i]);
         let _ = host.commands().run_command(&cmd);
     }
-    state.building_world = false;
     state.hub_import_cursor = end;
 
     let pct = ((end as u64 * 100) / total as u64) as u32;
@@ -532,9 +538,8 @@ fn build_mannequin_profile_snbt(
     safe_name.map(|n| format!("profile:{{name:\"{n}\"}},")).unwrap_or_default()
 }
 
-/// Refreshes the Lobby Player Showcase statues (`minecraft:mannequin` with cached skin `profile`!)
-/// and Top 5 floating leaderboards (`minecraft:text_display`).
-pub fn refresh_showcase(host: &mut dyn ServerHost, state: &mut ModState) {
+/// Refreshes the Lobby Player Showcase statues and Top 5 floating leaderboards.
+pub fn refresh_showcase(host: &mut dyn ServerHost, state: &mut HubState) {
     state.showcase_refresh_needed = false;
     state.showcase_entity_ids.clear();
     let radius = state.hub_config.entity_radius();
@@ -627,7 +632,6 @@ pub fn refresh_showcase(host: &mut dyn ServerHost, state: &mut ModState) {
             slot.pos[0], slot.pos[1], slot.pos[2], slot.yaw
         );
         if !cmd_ok(host, &statue_cmd) && !profile_snbt.is_empty() {
-            // Fallback without profile NBT if offline/unsupported skin property format fails parsing.
             let fallback_cmd = format!(
                 "execute in {LOBBY_LEVEL} run summon minecraft:mannequin {:.2} {:.2} {:.2} {{Invulnerable:1b,NoGravity:1b,immovable:1b,PersistenceRequired:1b,hide_description:1b,Rotation:[{:.1}f,0.0f],Tags:[\"bw_showcase\",\"bw_showcase_{stat_slug}\"],CustomName:{{\"text\":\"{champ_label}\",\"color\":\"{slot_color}\",\"bold\":true}},CustomNameVisible:1b,drop_chances:{{mainhand:0.0f,chest:0.0f,legs:0.0f,feet:0.0f}},equipment:{{mainhand:{{id:\"{sword}\",count:1}},chest:{{id:\"{armor_chest}\",count:1}},legs:{{id:\"{armor_legs}\",count:1}},feet:{{id:\"{armor_boots}\",count:1}}}}}}",
                 slot.pos[0], slot.pos[1], slot.pos[2], slot.yaw
@@ -671,7 +675,7 @@ pub fn refresh_showcase(host: &mut dyn ServerHost, state: &mut ModState) {
     refresh_showcase_ids(host, state);
 }
 
-pub fn refresh_showcase_ids(host: &dyn ServerHost, state: &mut ModState) {
+pub fn refresh_showcase_ids(host: &dyn ServerHost, state: &mut HubState) {
     state.showcase_entity_ids.clear();
     let Some(level) = find_level(host, LOBBY_LEVEL) else {
         return;
@@ -686,162 +690,232 @@ pub fn refresh_showcase_ids(host: &dyn ServerHost, state: &mut ModState) {
     }
 }
 
-/// Auto-recovers any Lobby NPC displaced or killed (call inside `level_tick_post` for `LOBBY_LEVEL`).
-pub fn snap_drifted_lobby_npcs(host: &mut dyn ServerHost, state: &mut ModState) {
+/// Single-snapshot NPC drift recovery for `LOBBY_LEVEL` (replaces 2N command queries per 5s!).
+pub fn snap_drifted_lobby_npcs(host: &mut dyn ServerHost, state: &mut HubState) {
     if !state.lobby_built {
         return;
     }
-    let lrad = state.hub_config.entity_radius();
-    let mut need_lobby_refresh = false;
+    let Some(level) = find_level(host, LOBBY_LEVEL) else {
+        return;
+    };
+    let Some(entities) = level.all_entities(host) else {
+        return;
+    };
+    let mut found: std::collections::HashMap<String, (mod_api::EntityRef, [f64; 3])> =
+        std::collections::HashMap::new();
+    for e in entities {
+        if let Some(tags) = e.tags(host) {
+            if tags.iter().any(|t| t == "bw_npc") {
+                if let Some(pos) = e.position(host) {
+                    for t in tags {
+                        if t != "bw_npc" {
+                            found.insert(t, (e, pos));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut need_refresh = false;
     let npcs = state.hub_config.npcs.clone();
     for npc in npcs {
         if !keys::is_safe_slug(&npc.tag) {
             continue;
         }
-        let alive = cmd_ok(
-            host,
-            &format!(
-                "execute in {LOBBY_LEVEL} positioned {:.2} {:.2} {:.2} if entity @e[tag={},distance=..{lrad}]",
-                npc.pos[0], npc.pos[1], npc.pos[2], npc.tag
-            ),
-        );
-        if !alive {
-            let _ = spawn_frozen_villager(host, LOBBY_LEVEL, npc.pos, npc.yaw, &npc.tag, &npc.label, &npc.color);
-            need_lobby_refresh = true;
-        } else {
-            let _ = host.commands().run_command(&format!(
-                "execute in {LOBBY_LEVEL} positioned {:.2} {:.2} {:.2} as @e[tag={},distance=1.5..{lrad}] run tp @s {:.2} {:.2} {:.2} {:.1} 0",
-                npc.pos[0], npc.pos[1], npc.pos[2], npc.tag, npc.pos[0], npc.pos[1], npc.pos[2], npc.yaw
-            ));
+        match found.get(&npc.tag) {
+            None => {
+                let _ = spawn_frozen_villager(host, LOBBY_LEVEL, npc.pos, npc.yaw, &npc.tag, &npc.label, &npc.color);
+                need_refresh = true;
+            }
+            Some(&(ent, pos)) => {
+                let d2 = (pos[0] - npc.pos[0]).powi(2)
+                    + (pos[1] - npc.pos[1]).powi(2)
+                    + (pos[2] - npc.pos[2]).powi(2);
+                if d2 > 1.5 * 1.5 {
+                    let _ = ent.teleport_to(host, npc.pos, Some([npc.yaw, 0.0]));
+                }
+            }
         }
     }
-    if need_lobby_refresh {
+    if need_refresh {
         refresh_npc_ids(host, LOBBY_LEVEL, &mut state.lobby_npcs);
     }
 }
 
-/// Auto-recovers any Arena shop NPC displaced or killed (call inside `level_tick_post` for `ARENA_LEVEL`).
-pub fn snap_drifted_arena_npcs(host: &mut dyn ServerHost, state: &mut ModState) {
-    if !state.arena_built {
+/// Single-snapshot NPC drift recovery for one arena room (zero `@e[tag=...]` scans when healthy!).
+pub fn snap_drifted_arena_npcs(host: &mut dyn ServerHost, room: &mut RoomState) {
+    if !room.arena_built {
         return;
     }
-    let arad = state.map_config.entity_radius();
-    let mut need_arena_refresh = false;
-    for team in state.map_config.enabled_teams() {
-            let Some(tc) = state.map_config.team(team) else {
-                continue;
-            };
-            let (ip, iy) = tc.item_shop_pos();
-            let (up, uy) = tc.upgrade_shop_pos();
-            let t_id = team.id();
-            let item_tag = format!("bw_item_shop_{t_id}");
-            let upg_tag = format!("bw_upgrade_shop_{t_id}");
+    let Some(level) = find_level(host, &room.level_id) else {
+        return;
+    };
+    let Some(entities) = level.all_entities(host) else {
+        return;
+    };
+    let mut found: std::collections::HashMap<String, (mod_api::EntityRef, [f64; 3])> =
+        std::collections::HashMap::new();
+    for e in entities {
+        if let Some(tags) = e.tags(host) {
+            if tags.iter().any(|t| t == "bw_npc") {
+                if let Some(pos) = e.position(host) {
+                    for t in tags {
+                        if t.starts_with("bw_item_shop_") || t.starts_with("bw_upgrade_shop_") {
+                            found.insert(t, (e, pos));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut need_refresh = false;
+    let dim = room.level_id.clone();
+    for team in room.map_config.enabled_teams() {
+        let Some(tc) = room.map_config.team(team) else {
+            continue;
+        };
+        let (ip, iy) = tc.item_shop_pos();
+        let (up, uy) = tc.upgrade_shop_pos();
+        let t_id = team.id();
+        let item_tag = format!("bw_item_shop_{t_id}");
+        let upg_tag = format!("bw_upgrade_shop_{t_id}");
 
-            if !cmd_ok(
-                host,
-                &format!("execute in {ARENA_LEVEL} positioned {:.2} {:.2} {:.2} if entity @e[tag={item_tag},distance=..{arad}]", ip[0], ip[1], ip[2]),
-            ) {
-                let _ = crate::arena::spawn_frozen_villager_tags(
+        match found.get(&item_tag) {
+            None => {
+                let _ = spawn_frozen_villager_tags(
                     host,
-                    ARENA_LEVEL,
+                    &dim,
                     ip,
                     iy,
                     &format!("\"bw_npc\",\"bw_item_shop\",\"{item_tag}\""),
-                    "道具商店 [右键]",
+                    "道具商店 | Shop",
                     "yellow",
                 );
-                need_arena_refresh = true;
-            } else {
-                let _ = host.commands().run_command(&format!(
-                    "execute in {ARENA_LEVEL} positioned {:.2} {:.2} {:.2} as @e[tag={item_tag},distance=1.5..{arad}] run tp @s {:.2} {:.2} {:.2} {:.1} 0",
-                    ip[0], ip[1], ip[2], ip[0], ip[1], ip[2], iy
-                ));
+                need_refresh = true;
             }
+            Some(&(ent, pos)) => {
+                let d2 = (pos[0] - ip[0]).powi(2) + (pos[1] - ip[1]).powi(2) + (pos[2] - ip[2]).powi(2);
+                if d2 > 1.5 * 1.5 {
+                    let _ = ent.teleport_to(host, ip, Some([iy, 0.0]));
+                }
+            }
+        }
 
-            if !cmd_ok(
-                host,
-                &format!("execute in {ARENA_LEVEL} positioned {:.2} {:.2} {:.2} if entity @e[tag={upg_tag},distance=..{arad}]", up[0], up[1], up[2]),
-            ) {
-                let _ = crate::arena::spawn_frozen_villager_tags(
+        match found.get(&upg_tag) {
+            None => {
+                let _ = spawn_frozen_villager_tags(
                     host,
-                    ARENA_LEVEL,
+                    &dim,
                     up,
                     uy,
                     &format!("\"bw_npc\",\"bw_upgrade_shop\",\"{upg_tag}\""),
-                    "队伍升级 [右键]",
+                    "队伍升级 | Upgrades",
                     "aqua",
                 );
-                need_arena_refresh = true;
-            } else {
-                let _ = host.commands().run_command(&format!(
-                    "execute in {ARENA_LEVEL} positioned {:.2} {:.2} {:.2} as @e[tag={upg_tag},distance=1.5..{arad}] run tp @s {:.2} {:.2} {:.2} {:.1} 0",
-                    up[0], up[1], up[2], up[0], up[1], up[2], uy
-                ));
+                need_refresh = true;
+            }
+            Some(&(ent, pos)) => {
+                let d2 = (pos[0] - up[0]).powi(2) + (pos[1] - up[1]).powi(2) + (pos[2] - up[2]).powi(2);
+                if d2 > 1.5 * 1.5 {
+                    let _ = ent.teleport_to(host, up, Some([uy, 0.0]));
+                }
             }
         }
-        if need_arena_refresh {
-            refresh_npc_ids(host, ARENA_LEVEL, &mut state.arena_npcs);
-        }
+    }
+    if need_refresh {
+        refresh_npc_ids(host, &dim, &mut room.arena_npcs);
+    }
 }
 
-pub fn give_lobby_items(host: &mut dyn ServerHost, player: PlayerRef) {
+pub fn give_lobby_items(host: &mut dyn ServerHost, player: PlayerRef, lang: Lang) {
     let menu = keys::make_display_item(
         host,
         "minecraft:compass",
         1,
-        keys::bold("大厅菜单 | Hub Menu [右键/RC]", "gold"),
-        &[keys::colored("选择游戏模式（生存 / 起床战争） | Select game mode", "gray")],
+        keys::bold(tr(lang, "大厅菜单 [右键]", "Hub Menu [Right-Click]"), "gold"),
+        &[keys::colored(
+            tr(lang, "选择游戏模式（生存 / 起床战争 / Bug反馈）", "Select mode (Survival / BedWars / Feedback)"),
+            "gray",
+        )],
     );
     let bw = keys::make_display_item(
         host,
         "minecraft:red_bed",
         1,
-        keys::bold("起床战争 | BedWars [右键选图]", "red"),
-        &[keys::colored("打开地图选择菜单（4队 / 2队 / 自定义）", "gray")],
+        keys::bold(tr(lang, "起床战争 [右键选图/房间]", "BedWars [Maps / Rooms]"), "red"),
+        &[keys::colored(
+            tr(lang, "打开选图与多房间菜单", "Open map & room selector"),
+            "gray",
+        )],
     );
     let sv = keys::make_display_item(
         host,
         "minecraft:grass_block",
         1,
-        keys::bold("进入正常生存 | Survival [右键/RC]", "green"),
-        &[keys::colored("进度独立保存 | Separate saved state (/survival)", "gray")],
+        keys::bold(tr(lang, "进入正常生存 [右键]", "Enter Survival [Right-Click]"), "green"),
+        &[keys::colored(
+            tr(lang, "进度独立保存 (/survival)", "Separate saved state (/survival)"),
+            "gray",
+        )],
     );
     set_player_slot(host, player, HUB_ITEM_MENU as u32, menu);
     set_player_slot(host, player, HUB_ITEM_BEDWARS as u32, bw);
     set_player_slot(host, player, HUB_ITEM_SURVIVAL as u32, sv);
 }
 
-pub fn send_lobby_sidebar(host: &mut dyn ServerHost, state: &ModState, player: PlayerRef) {
+pub fn send_lobby_sidebar(host: &mut dyn ServerHost, state: &mut HubState, player: PlayerRef) {
+    let uuid = player.uuid();
+    let lang = resolve_lang(host, state.lang_pref(uuid), uuid);
     let total = host.players().server_players().len();
     let in_sv = state.count_in_zone(PlayerZone::Survival);
     let in_bw = state.count_in_zone(PlayerZone::Bedwars);
-    let bw_status = match state.phase {
-        GamePhase::Waiting => "等待 | Waiting",
-        GamePhase::Countdown => "倒计时 | Starting",
-        GamePhase::Running => "进行中 | In Game",
-        GamePhase::Ending => "结算中 | Ending",
-    };
+    let room_count = state.rooms.len();
+    let active_rooms = state
+        .rooms
+        .values()
+        .filter(|r| matches!(r.phase, GamePhase::Running | GamePhase::Countdown))
+        .count();
+
+    let sig_src = format!(
+        "{:?}|{total}|{in_sv}|{in_bw}|{room_count}|{active_rooms}",
+        lang
+    );
+    let sig = fnv1a_hash(sig_src.as_bytes());
+    if state.lobby_sidebar_sig_cache.get(&uuid) == Some(&sig) {
+        return;
+    }
+    state.lobby_sidebar_sig_cache.insert(uuid, sig);
+
+    let title = tr(lang, "  大厅 HUB  ", "  LOBBY HUB  ");
     let sidebar = Sidebar::new(
-        keys::bold("  大厅 HUB  ", "gold"),
+        keys::bold(title, "gold"),
         vec![
             SidebarLine::new(keys::colored("──────────────", "dark_gray"), None),
-            SidebarLine::new(keys::colored(format!("在线 Online: {total}"), "white"), None),
-            SidebarLine::new(keys::colored(format!("生存 Survival: {in_sv}"), "green"), None),
-            SidebarLine::new(keys::colored(format!("床战 BedWars: {in_bw}"), "red"), None),
-            SidebarLine::new(keys::colored(format!("状态 Status: {bw_status}"), "yellow"), None),
+            SidebarLine::new(keys::colored(format!("{}: {total}", tr(lang, "在线", "Online")), "white"), None),
+            SidebarLine::new(keys::colored(format!("{}: {in_sv}", tr(lang, "生存", "Survival")), "green"), None),
+            SidebarLine::new(keys::colored(format!("{}: {in_bw}", tr(lang, "床战", "BedWars")), "red"), None),
+            SidebarLine::new(
+                keys::colored(
+                    format!("{}: {active_rooms}/{room_count}", tr(lang, "房间", "Rooms")),
+                    "yellow",
+                ),
+                None,
+            ),
             SidebarLine::new(keys::colored("──────────────", "dark_gray"), None),
-            SidebarLine::new(keys::colored("/hub help | /bw help", "gray"), None),
-            SidebarLine::new(keys::colored("/survival | /bedwars", "gray"), None),
+            SidebarLine::new(keys::colored("/bw room  /bw bug", "gray"), None),
+            SidebarLine::new(keys::colored("/bw lang  /survival", "gray"), None),
         ],
     );
     let _ = player.set_sidebar(host, Some(sidebar));
 }
 
 /// Transfers any player cleanly into `horizon_bedwars:lobby`, saving Survival state if leaving Survival
-/// and resolving BedWars win/reset conditions if leaving BedWars.
-pub fn send_to_lobby(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef) {
+/// and resolving BedWars win/reset conditions in the player's room if leaving BedWars.
+pub fn send_to_lobby(host: &mut dyn ServerHost, state: &mut HubState, player: PlayerRef) {
     let uuid = player.uuid();
+    let lang = resolve_lang(host, state.lang_pref(uuid), uuid);
     let prev = state.zones.get(&uuid).copied();
+    let prev_room = state.player_room.remove(&uuid);
     let dim = player.dimension(host).map(|d| d.to_string()).unwrap_or_default();
 
     crate::shop::close_player_menu(host, state, uuid);
@@ -851,12 +925,20 @@ pub fn send_to_lobby(host: &mut dyn ServerHost, state: &mut ModState, player: Pl
             log::warn!("horizon_bedwars: {uuid:032x} claimed Survival zone while in dim '{dim}'; skipping snapshot wipe!");
             clear_player_completely(host, state, player);
         } else if !snapshot_and_clear_survival(host, state, player) {
-            let _ = player.tell(host, keys::colored("保存生存背包失败，已取消传送以防物品丢失！", "red"));
+            let _ = player.tell(
+                host,
+                keys::colored(
+                    tr(lang, "保存生存背包失败，已取消传送以防物品丢失！", "Failed to save Survival inventory; teleport cancelled."),
+                    "red",
+                ),
+            );
             return;
         }
     } else {
         if prev == Some(PlayerZone::Bedwars) {
-            crate::game::detach_player_from_bedwars(state, uuid);
+            if let Some(ref rid) = prev_room {
+                crate::game::detach_player_from_room(state, rid, uuid);
+            }
         }
         clear_player_completely(host, state, player);
     }
@@ -866,16 +948,26 @@ pub fn send_to_lobby(host: &mut dyn ServerHost, state: &mut ModState, player: Pl
         let _ = player.entity().teleport_to_level(host, LOBBY_LEVEL, [sp[0], sp[1] + 2.0, sp[2]], Some(rot));
         let _ = player.set_game_mode(host, GameMode::Spectator);
         state.zones.insert(uuid, PlayerZone::Lobby);
-        let _ = player.tell(host, keys::colored("大厅正在加载/重建中，请稍候 1-2 秒...", "yellow"));
+        state.lobby_sidebar_sig_cache.remove(&uuid);
+        let _ = player.tell(
+            host,
+            keys::colored(
+                tr(lang, "大厅正在加载/重建中，请稍候 1-2 秒...", "Lobby is loading/rebuilding, please wait..."),
+                "yellow",
+            ),
+        );
     } else {
         if !player.entity().teleport_to_level(host, LOBBY_LEVEL, sp, Some(rot)) {
             log::error!("horizon_bedwars: failed teleporting {uuid:032x} to lobby");
             return;
         }
         let _ = player.set_game_mode(host, GameMode::Adventure);
-        let _ = player.set_time(host, FIXED_DAY_TICKS, false);
-        give_lobby_items(host, player);
+        if state.config.always_noon {
+            let _ = player.set_time(host, FIXED_DAY_TICKS, false);
+        }
+        give_lobby_items(host, player, lang);
         state.zones.insert(uuid, PlayerZone::Lobby);
+        state.lobby_sidebar_sig_cache.remove(&uuid);
         send_lobby_sidebar(host, state, player);
         let _ = player.play_sound(
             host,
@@ -886,7 +978,14 @@ pub fn send_to_lobby(host: &mut dyn ServerHost, state: &mut ModState, player: Pl
         );
         let _ = player.tell(
             host,
-            keys::bold("欢迎回到大厅！右键指南针选游戏，或红床直达选图（/hub help）", "gold"),
+            keys::bold(
+                tr(
+                    lang,
+                    "欢迎回到大厅！右键指南针选游戏，或红床直达选图（/hub help）",
+                    "Welcome back to the Hub! Use Compass for modes or Red Bed for maps (/hub help).",
+                ),
+                "gold",
+            ),
         );
     }
 
@@ -896,21 +995,31 @@ pub fn send_to_lobby(host: &mut dyn ServerHost, state: &mut ModState, player: Pl
     save_player_record(host, state, uuid);
 
     if prev == Some(PlayerZone::Bedwars) {
-        crate::game::reconcile_match_after_player_left(host, state);
+        if let Some(ref rid) = prev_room {
+            crate::game::reconcile_match_after_player_left(host, state, rid);
+        }
     }
 }
 
 /// Transfers a player into Survival mode, restoring their saved Survival state cleanly.
-pub fn send_to_survival(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef) {
+pub fn send_to_survival(host: &mut dyn ServerHost, state: &mut HubState, player: PlayerRef) {
     let uuid = player.uuid();
+    let lang = resolve_lang(host, state.lang_pref(uuid), uuid);
     let prev = state.zones.get(&uuid).copied();
     if prev == Some(PlayerZone::Survival) {
-        let _ = player.tell(host, keys::colored("你已经在正常生存世界了~", "green"));
+        let _ = player.tell(
+            host,
+            keys::colored(tr(lang, "你已经在正常生存世界了~", "You are already in Survival!"), "green"),
+        );
         return;
     }
+    let prev_room = state.player_room.remove(&uuid);
+    state.lobby_sidebar_sig_cache.remove(&uuid);
     crate::shop::close_player_menu(host, state, uuid);
     if prev == Some(PlayerZone::Bedwars) {
-        crate::game::detach_player_from_bedwars(state, uuid);
+        if let Some(ref rid) = prev_room {
+            crate::game::detach_player_from_room(state, rid, uuid);
+        }
     }
     if restore_survival(host, state, player) {
         let _ = player.play_sound(
@@ -922,10 +1031,19 @@ pub fn send_to_survival(host: &mut dyn ServerHost, state: &mut ModState, player:
         );
         let _ = player.tell(
             host,
-            keys::bold("已进入正常生存！输入 /hub 返回大厅 | Entered Survival (auto-saved). Use /hub to return.", "green"),
+            keys::bold(
+                tr(
+                    lang,
+                    "已进入正常生存！输入 /hub 返回大厅",
+                    "Entered Survival (auto-saved). Use /hub to return to the Lobby.",
+                ),
+                "green",
+            ),
         );
     }
     if prev == Some(PlayerZone::Bedwars) {
-        crate::game::reconcile_match_after_player_left(host, state);
+        if let Some(ref rid) = prev_room {
+            crate::game::reconcile_match_after_player_left(host, state, rid);
+        }
     }
 }

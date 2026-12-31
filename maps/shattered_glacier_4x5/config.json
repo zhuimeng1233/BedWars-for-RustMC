@@ -1,0 +1,396 @@
+{
+  "map_id": "shattered_glacier_4x5",
+  "display_name": "极渊浮冰裂谷 · Shattered Glacier Archipelago",
+  "mc_version": "26.4.1",
+  "data_version": 5141,
+  "license": "MIT",
+  "original_design": true,
+  "mode": "4_teams_max_5",
+  "team_count": 4,
+  "max_players_per_team": 5,
+  "center": [
+    0,
+    71,
+    0
+  ],
+  "void_y": -31,
+  "waiting_box": {
+    "pos": [
+      0,
+      114,
+      0
+    ],
+    "note": "Left empty for horizon_bedwars auto-generated glass lobby"
+  },
+  "spectator_pos": {
+    "pos": [
+      0,
+      98,
+      0
+    ],
+    "yaw": 0.0,
+    "pitch": 35.0
+  },
+  "build_bounds": {
+    "min": [
+      -120,
+      50,
+      -120
+    ],
+    "max": [
+      120,
+      108,
+      120
+    ]
+  },
+  "island_heal_radius": 18,
+  "teams": {
+    "red": {
+      "spawn": {
+        "pos": [
+          101,
+          65,
+          0
+        ],
+        "yaw": 90.0
+      },
+      "bed_foot": {
+        "pos": [
+          88,
+          65,
+          0
+        ],
+        "facing": "east"
+      },
+      "bed_head": {
+        "pos": [
+          89,
+          65,
+          0
+        ],
+        "facing": "east"
+      },
+      "iron_gen": [
+        103,
+        65,
+        0
+      ],
+      "gold_gen": [
+        104,
+        65,
+        0
+      ],
+      "item_shop": {
+        "pos": [
+          95,
+          65,
+          -7
+        ],
+        "yaw": 0.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          95,
+          65,
+          7
+        ],
+        "yaw": 180.0
+      },
+      "island_center": [
+        94,
+        65,
+        0
+      ],
+      "team_chest": {
+        "pos": [
+          97,
+          65,
+          -7
+        ],
+        "facing": "south"
+      },
+      "ender_chest": {
+        "pos": [
+          97,
+          65,
+          7
+        ],
+        "facing": "north"
+      }
+    },
+    "blue": {
+      "spawn": {
+        "pos": [
+          0,
+          65,
+          101
+        ],
+        "yaw": 180.0
+      },
+      "bed_foot": {
+        "pos": [
+          0,
+          65,
+          88
+        ],
+        "facing": "south"
+      },
+      "bed_head": {
+        "pos": [
+          0,
+          65,
+          89
+        ],
+        "facing": "south"
+      },
+      "iron_gen": [
+        0,
+        65,
+        103
+      ],
+      "gold_gen": [
+        0,
+        65,
+        104
+      ],
+      "item_shop": {
+        "pos": [
+          7,
+          65,
+          95
+        ],
+        "yaw": 90.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          -7,
+          65,
+          95
+        ],
+        "yaw": -90.0
+      },
+      "island_center": [
+        0,
+        65,
+        94
+      ],
+      "team_chest": {
+        "pos": [
+          7,
+          65,
+          97
+        ],
+        "facing": "west"
+      },
+      "ender_chest": {
+        "pos": [
+          -7,
+          65,
+          97
+        ],
+        "facing": "east"
+      }
+    },
+    "green": {
+      "spawn": {
+        "pos": [
+          -101,
+          65,
+          0
+        ],
+        "yaw": -90.0
+      },
+      "bed_foot": {
+        "pos": [
+          -88,
+          65,
+          0
+        ],
+        "facing": "west"
+      },
+      "bed_head": {
+        "pos": [
+          -89,
+          65,
+          0
+        ],
+        "facing": "west"
+      },
+      "iron_gen": [
+        -103,
+        65,
+        0
+      ],
+      "gold_gen": [
+        -104,
+        65,
+        0
+      ],
+      "item_shop": {
+        "pos": [
+          -95,
+          65,
+          7
+        ],
+        "yaw": 180.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          -95,
+          65,
+          -7
+        ],
+        "yaw": 0.0
+      },
+      "island_center": [
+        -94,
+        65,
+        0
+      ],
+      "team_chest": {
+        "pos": [
+          -97,
+          65,
+          7
+        ],
+        "facing": "north"
+      },
+      "ender_chest": {
+        "pos": [
+          -97,
+          65,
+          -7
+        ],
+        "facing": "south"
+      }
+    },
+    "yellow": {
+      "spawn": {
+        "pos": [
+          0,
+          65,
+          -101
+        ],
+        "yaw": 0.0
+      },
+      "bed_foot": {
+        "pos": [
+          0,
+          65,
+          -88
+        ],
+        "facing": "north"
+      },
+      "bed_head": {
+        "pos": [
+          0,
+          65,
+          -89
+        ],
+        "facing": "north"
+      },
+      "iron_gen": [
+        0,
+        65,
+        -103
+      ],
+      "gold_gen": [
+        0,
+        65,
+        -104
+      ],
+      "item_shop": {
+        "pos": [
+          -7,
+          65,
+          -95
+        ],
+        "yaw": -90.0
+      },
+      "upgrade_shop": {
+        "pos": [
+          7,
+          65,
+          -95
+        ],
+        "yaw": 90.0
+      },
+      "island_center": [
+        0,
+        65,
+        -94
+      ],
+      "team_chest": {
+        "pos": [
+          -7,
+          65,
+          -97
+        ],
+        "facing": "east"
+      },
+      "ender_chest": {
+        "pos": [
+          7,
+          65,
+          -97
+        ],
+        "facing": "west"
+      }
+    }
+  },
+  "emerald_gens": [
+    [
+      28,
+      65,
+      0
+    ],
+    [
+      0,
+      65,
+      28
+    ],
+    [
+      -28,
+      65,
+      0
+    ],
+    [
+      0,
+      65,
+      -28
+    ],
+    [
+      -3,
+      72,
+      0
+    ],
+    [
+      3,
+      72,
+      0
+    ]
+  ],
+  "diamond_islands": [
+    [
+      62,
+      65,
+      62
+    ],
+    [
+      -62,
+      65,
+      62
+    ],
+    [
+      -62,
+      65,
+      -62
+    ],
+    [
+      62,
+      65,
+      -62
+    ]
+  ],
+  "version": "v1.0"
+}

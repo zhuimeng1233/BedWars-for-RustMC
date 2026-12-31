@@ -17,119 +17,116 @@
   <img src="https://img.shields.io/badge/Horizon-26.4.1-2da44e?style=flat-square" alt="Horizon 26.4.1" />
   <img src="https://img.shields.io/badge/Mod%20API-0.2-0969da?style=flat-square" alt="Mod API 0.2" />
   <img src="https://img.shields.io/badge/Side-Server--Only-d97706?style=flat-square" alt="Server-Only" />
-  <img src="https://img.shields.io/badge/Version-0.3.0-7c3aed?style=flat-square" alt="Version 0.3.0" />
+  <img src="https://img.shields.io/badge/Version-0.4.0-7c3aed?style=flat-square" alt="Version 0.4.0" />
   <img src="https://img.shields.io/badge/Rust-2024-e34c26?style=flat-square" alt="Rust 2024" />
 </p>
 
 <p>
   <strong>Play out of the box — zero client mods required.</strong><br />
-  A pure server-side native BedWars &amp; Lobby Hub mod for <strong>Horizon (Minecraft 26.4.1)</strong>.<br />
-  Configurable Hub &amp; Player Showcase ↔ Survival ↔ BedWars (2 built-in MIT maps · Real Enchantments · Netherite Gear · Time-Scaled Generators · Upgraded 3D A* AI).
+  A pure server-side native BedWars &amp; Lobby Hub mod for <strong>Horizon (Minecraft 26.4.1 · nightly-2026-12-31-b7fad5b)</strong>.<br />
+  Multi-Room Concurrency · 58 Live-Reloadable Rules · Per-Room Chat Isolation · Ready-Vote Start · Auto ZH/EN i18n · 3 Built-in MIT Maps · Potions &amp; Blindness Trap · Upgraded 3D A* AI.
 </p>
 
 </div>
 
 ---
 
-## Features
+## Key Features (`v0.4.0`)
 
-- **Three Isolated Zones & Configurable Lobby Hub**
-  - Separates **Survival** (`minecraft:overworld`, `the_nether`, `the_end`), **Lobby Hub** (`horizon_bedwars:lobby`), and **BedWars Arena** (`horizon_bedwars:arena`) into dedicated void runtime dimensions.
-  - **Data-driven Lobby Hub**: includes the classic circular hub plus an East **Player Showcase Plaza**. Place custom `config.json` + `hub.rle` packs under `world/horizon-mod-data/horizon_bedwars/hubs/<id>/` and hot-switch via `/hub switch <id>` (**OP 4**).
-  - **Player Showcase & Leaderboards**: scans all saved player records (including offline players) to display `minecraft:mannequin` champion statues and `minecraft:text_display` floating **Top 5 Wins / Kills / Beds** leaderboards. Captures signed skin `textures` via `player_login_profile` into local player records only (never bundled into `.hmod` or Git), with automatic name/default fallback.
-  - **Two-Level Navigation Menu**: Compass → Mode Selector (Survival / BedWars) → Map Selector (auto-discovers built-in and custom maps); the hotbar bed opens the Map Selector directly.
-  - **NPC Drift Recovery**: periodically snaps displaced Hub/Shop villagers back to configured coordinates if accidentally moved (e.g., by `/tp @e`). Survival saves leave vanilla `playerdata` intact on logout.
+- **Isolated Zones & Multi-Room Architecture**
+  - Runs **Survival** (`minecraft:overworld`, `the_nether`, `the_end`), **Lobby Hub** (`horizon_bedwars:lobby`), and **concurrent BedWars arenas** (`horizon_bedwars:arena`, `horizon_bedwars:arena/r2`, …) in dedicated void `RuntimeLevel` dimensions.
+  - **Multi-Room System**: `/bw room list | create [map] | join <id> | close <id>` plus a Lobby Room Selector GUI. Empty dynamic rooms auto-reclaim after `empty_room_reclaim_seconds` (default `60s`, `0` disables). Default `max_rooms = 4` (configurable `1..=16`; empirically verified 14 concurrent arenas + 1 lobby = 15 runtime levels on Horizon `1230` with graceful `CapReached` handling; `1231` has zero breaking changes across all 898 used API items).
+  - **Ready-Vote Start (`6s` countdown / final `3s` locked)**: solo players start immediately via Nether Star or `/bw start`; multiplayer players toggle Ready (`x/n` broadcast & sidebar counter) and countdown begins once everyone is ready (new joins pause countdown). Includes `0.4s` dual-hook debounce, allows cancelling during the first `3s` (solo & multi), and locks during the final `3s` (`countdown_lock_seconds`); OP 4 `/bw forcestart` remains available.
+  - **Per-Zone / Per-Room Chat Isolation**: `server_chat` and `chat_recipient` isolate public chat, `/say`, and `/me` across Survival, Lobby, and each room ID with colored `[Prefix][Name] message` formatting (`chat_isolation = true`). Under `chat_op_bypass = true`, OP 4 sends and receives across all rooms.
+  - **Configurable Lobby Hub & Player Showcase**: custom hubs under `hubs/<id>/` hot-switch via `/hub switch <id>` (**OP 4**). East Showcase Plaza renders Top 5 Wins/Kills/Beds champion statues and leaderboards (compatible with `v0.2.x`/`v0.3.0` player records via `#[serde(default)]`).
+  - **Two-Level Menus & Bug Report Entry**: Compass → Mode Selector → Map / Room Selector; hotbar bed jumps directly to Map Selector; includes a dedicated **Bug Report** button.
 
-- **Two Built-in Original MIT Maps (No External Downloads)**
+- **Three Built-in Original MIT Maps (No External Downloads)**
 
-| Map ID | Name | Teams & Scale | Size / Blocks | Void Y / Chests |
+| Map ID | Name | Teams & Scale | Size / Voxels | Void Y / Highlights |
 | --- | --- | --- | --- | --- |
-| `autumn_garden_4x5` *(default)* | Autumn Chinese Garden v3.1 | 4 Teams × up to 5 | `201×201` / `49,360` | `61×61` 3-story pavilion · `6` emerald gens (2 on 2F) · `void_y=-31` · Chests |
+| `autumn_garden_4x5` *(default)* | Autumn Chinese Garden v3.1 | 4 Teams × up to 5 | `201×201` / `49,002` | `6` emerald gens (2 on 2F) · `304` landscape water · `void_y=-31` · Chests |
+| `shattered_glacier_4x5` *(new)* | Shattered Glacier Archipelago v1.0 | 4 Teams × up to 5 | `14,260` RLE / `29,618` | `6` emerald gens (incl. 2 high pedestals) · `0` wool · `void_y=-31` · 4 symmetric chest pairs |
 | `twin_castle_2x4` | Medieval Twin Castle | 2 Teams × up to 4 | `64×256` / `12,986` | `void_y=-31` · Team Chest + Ender Chest per island |
 
-  - Enemy Team Chests are locked against looting and emptied automatically on match start/reset. Map switching wipes the **union of old and new bounds** while holding players safely in Spectator.
-  - Extend or override maps under `world/horizon-mod-data/horizon_bedwars/maps/<id>/` (`config.json` + `map.rle`).
+  - Custom maps can be dropped under `world/horizon-mod-data/horizon_bedwars/maps/<id>/` (`config.json` + `map.rle`).
 
-- **Fast-Paced BedWars Gameplay (`v0.3.0`)**
-  - **XP + Diamond economy & 4× Emeralds**: picked-up iron (`+1`), gold (`+4`), and emerald (`+16`) auto-convert to XP levels; diamonds buy team upgrades. Center emerald single-point `1.0×` rate is boosted **4×** (`10s`/emerald; `autumn_garden_4x5` 6 points: `576 → 1440 XP/min`).
-  - **Unified Kill Transfer & Unattributed Burn**: Player↔Player, Player↔AI, and AI↔AI kills transfer **`floor(xp * 0.7)` (no minimum floor) + `100%` diamonds** (overflow drops at killer's feet when inventory is full). Unattributed deaths (self-walk into void, >10s expired, self, teammate, departed killer) burn resources instead of transferring them to teammates.
-  - **Configurable Time-Scaled Base Generators**: starts at **10 min**, steps every **5 min**, caps at **20 min** (`1.0x → 1.5x → 2.0x → 2.5x` by default), multiplying WITH diamond Forge upgrades.
-  - **Updated Shop & Real Enchantments**:
-    - Every weapon, armor piece, tool, shears, and bow carries **`minecraft:unbreakable`**; leather armor is team-dyed; **Ender Chests persist across in-match death & respawn**.
-    - **Quick Bulk Buy (Shift-Click)**: for stackable items (blocks, arrows, golden apples, fireballs, TNT, ender pearls, bridge eggs), **left- and right-click both buy 1 pack**, while **Shift-click** buys up to a full stack (e.g., wool `x64`, end stone `x60`, pearl/bridge egg `x16`), automatically capped by current XP when balance is less than a full stack.
-    - **Swords never auto-replace**: buying a sword always gives an extra sword without deleting existing ones, and team **Sharpness I–II** upgrades merge cleanly with other existing enchantments.
-    - **Standalone tools**: wood/stone/iron/diamond/netherite pickaxes & axes are sold individually and vanish on death (no upgrade/downgrade tiers; shears remain permanent).
-    - Includes **Netherite Sword (96 XP)**, **permanent Netherite Armor (128 XP)**, **Protection I–IV**, and **Knockback Stick (Knockback I)**.
-  - **Fireball Tuning, Cooldowns & Friendly-Fire Rules**:
-    - Fireball direct damage reduced (`0.38×`, capped at `5.0`) with boosted knockback impulse and preserved **fireball-jumping**; **`0.5s` cooldown** (`10` ticks). Live fireball/TNT tracking prevents neighboring TNT blasts from being misclassified.
-    - **Explosives (Fireball & TNT) have NO teammate immunity** (shop NPCs & showcase statues stay protected; teammate kills grant zero reward). **Arrows and melee KEEP teammate friendly-fire immunity**.
-  - **Always-Noon View, Zero-Gap Bridge Egg, Rescue Platform & Return Scroll**:
-    - Hub and Arena players stay pinned to noon via per-player `set_time(6000)` (with bed sleeping blocked) without touching global `time set` or `gamerule`, leaving Survival Overworld clocks untouched.
-    - **Bridge Egg (32 XP)** and **Rescue Platform (20 XP, `30s` cooldown)** use strict `custom_data` tag matching; Rescue Platform protects its center slime block from blasts and grants short Resistance II only when actually falling (no 100% invincibility).
-    - **Return Scroll (20 XP, player-only, `60s` cooldown)**: right-click to channel **`5s`** standing still; **moving, explosions, knockback, or any incoming damage** cancels without consuming the scroll; scroll is consumed only upon successful teleport back to base.
-    - Lava bucket pouring is blocked in the Arena and player-poured water is tracked & swept on reset while preserving landscape water. Players may directly extinguish `minecraft:fire` / `minecraft:soul_fire` anywhere in the Arena (no longer blocked by the placed-blocks check). Classic slow regen (`food=20`, `saturation=0.0`).
+- **58 Hot-Reloadable Rules & `server_config.json`**
+  - Covers `match` (forced draw timeout, auto bed break, **`6s` countdown + final `3s` lock**, respawn, always noon), `combat` (**`fireball_ignite` default `false`**, cooldown/damage mult/cap/knockback mult, rescue CD, return scroll, FF toggles, lava/water toggles), `economy` (emerald/diamond base rates, kill XP ratio, time scaling), `potion_trap` (costs/durations/CD/queue cap), `room_ai` (`max_rooms`, **`empty_room_reclaim_seconds`**, `auto_rotate_map`, **`start_vote_require_all`**, **`chat_isolation` / `chat_op_bypass`**, default map, AI defaults, **`ai_mine_path_penalty`**, **`ai_defender_start_delay_ticks`**, stuck suicide), and `feedback` (optional server owner contact/URL).
+  - Supports **global live edits** (`/bw rule <key> <val>`, persisted to `server_config.json`) and **per-room overrides** (`/bw rule room <key> <val>` / `/bw roomrule`).
+  - **Corrupt-Config Safety**: malformed `server_config.json` triggers a single `.corrupt.<tick>.bak` backup and locks config writes to read-only RAM mode without overwriting the damaged file.
+  - **Server-Side Tab Completion**: custom Brigadier `CommandArgumentType` providers deliver Tab completion and tooltips for rules, languages, toggles, teams, categories, and live map/room IDs.
 
-- **Virtual-Economy 3D A* Steve AI (Phase-1 Utilities + Defender Shell)**
-  - **Clear team-size filling**: configure **Target Team Size (`1–5`)** and **Fill Own Team ON/OFF**.
-  - **Lightweight virtual economy**: AI bots **never loot home-island drops**; instead they earn passive **`25%`** of their team's base generator XP rate (scaling with Forge & time multiplier), pick up **mid-island** XP drops only when truly idle (real `discard`), may **void-shop anywhere** (Defender bed-shell wrapping remains base-local), and can **void-bridge with wool** when stock hits zero while still paying **`0.25 XP/block`** (clamped at `-8.0` XP debt, never overwriting protected cells).
-  - **Phase-1 utilities ONLY (no Golden Apple, no Return Scroll) + Defender bed-shell wrapping**: Bridge Egg, Rescue Platform (**`30s` cooldown**, matching players), upgraded Bow (synchronous summon + instant attribution + LOS + arc + wind-up + facing), Knockback Stick, material-aware virtual tools (incl. Netherite pick/axe), Heal Pool / Haste sync, Netherite sword/armor tiers, and Defender bed-shell wrapping (wool → planks → end stone). Excludes Golden Apple, Return Scroll, Fireball, TNT, Ender Pearl, Water Bucket, Ladder, and Potions.
-  - **Safe physics & save resilience**: combat `hurt()`/`/damage` actions run deferred outside the `STATE` mutex, natural gravity replaces mid-air wool/feather-fall cheating, 3D LOS prevents mining beds through walls, half-slab start lift + safe `1..=10` ledge drops + coherent straight fallback walking prevent high-ledge trapping and spinning, **last-resort unattributed suicide** frees trapped bots after `8s` stalled when their bed is alive (paused during bed/wall mining and bow wind-up), winning bots stay during the 7s `Ending` celebration, and player saves use `#[serde(default)]` with one-time `.corrupt` backup, finiteness guards, and rollback protection.
+- **Auto Client-Locale i18n & Attribution**
+  - Uses Horizon `1230` `PlayerRef::locale` for automatic ZH/EN selection, overridable per player via `/bw lang <auto|zh|en>` (persisted in player records).
+  - `/bw bug` / `/bw feedback` displays hardcoded author **`zhuimeng1233`**, clickable **GitHub Issues URL**, and copyable diagnostic summary; optional `server_owner_contact` / `server_social_url` stay hidden when empty.
+
+- **New Gameplay & Bug Fixes (`v0.4.0`)**
+  - **Potions Shop Tab (tab 7)**: **Speed II (45s / 16 XP)**, **Jump Boost V (45s / 16 XP)**, **Strength I (30s / 32 XP)**. Empty glass bottles are cleared automatically via `living_entity_use_item_finish`. (Invisibility potion is intentionally omitted pending client-side worn-appearance support in Horizon.)
+  - **Blindness Trap (Upgrade slot 13)**: triggers **Blindness + Slowness** when enemies approach home base; default queue cap `3`, per-team **`60s` cooldown**, live counter on Sidebar.
+  - **Fireball Ignite Off by Default**: `fireball_ignite = false` queues same-tick blast-box fire clearing in `level_tick_post`; extinguishing `fire` / `soul_fire` remains allowed everywhere in the Arena.
+  - **Auto Bed Break & Forced Draw**: optional `auto_bed_break_enabled` breaks all remaining beds at the configured minute; `draw_timeout_minutes` (default 60) ends stalled matches in a draw; `auto_rotate_map` rotates maps between matches.
+  - **Fix: AI Bed-Mining Through Blocks & Spawn Burying**: exact **3D Amanatides–Woo voxel DDA** + **edge/corner supercover checks** + **sealed-face guard** + live **`level.block()` verification** (fail-closed) and commit-tick re-check; AI spawns and respawns in a true **horizontal row** perpendicular to `spawn -> bed` directly at `bot.pos`; Defender AI waits **`4s`** (`ai_defender_start_delay_ticks = 80`) before wrapping; A\* mining penalty raised to **`260`** (`ai_mine_path_penalty`); removed stale `stuck_ticks = 0` reset in fallback walking and oriented fallback toward `goal_f` to escape 2×2 junctions.
+  - **Fix: Shift-Placing Blocks Directly on Beds**: `right_click_block` permits Shift + right-click (`is_shift_key_down`) with an item directly onto `*_bed` and chests/ender chests while keeping lava/water/special-item guards active — no more server rollback.
+  - **Fix: Dark First Match / New Room Sky**: moved per-player `PlayerRef::set_time(6000, false)` into each dimension's own in-place `level_tick_post` (including while maps are importing) so `set_time` is never dropped across levels and never touches the Survival Overworld clock.
+  - **Staged Event Sidebar**: displays the nearest upcoming match milestone in order (`Gen 1.5x → 2.0x → 2.5x` → `Bed Break` when enabled → `Draw In`), plus `Ready: x/n` during multiplayer waiting.
+  - **All `v0.3.0` Core Rules Preserved**: XP + Diamond economy with 4× center emerald rate, unified `0.7×` XP (no floor) + `100%` diamond kill transfer, unattributed death burn, non-replacing swords with Sharpness merging, standalone death-dropping tools (permanent shears), Shift bulk-buy, persistent Ender Chests, Return Scroll (player-only / 5s channel / 60s CD), Rescue Platform (30s CD / blast-proof slime center), explosive FF enabled / arrow & melee FF disabled by default.
+
+- **Multi-Room Performance Optimizations**
+  - Single-pass `all_entities()` / `item_entities()` snapshot per room per `level_tick_post`; single `inventory_slots()` read per player tick.
+  - Native API calls replace high-frequency commands (AI `teleport_to` with idle skip, `set_hand_item`/`set_equipment`, `EntityRef::remove`, native `spawn_item`, single-snapshot NPC drift check).
+  - Compact **`SolidVoxelGrid`** bitset for static map collision, reused **`AstarScratch`** buffers, staggered A* cap (`<=3` repaths/tick/bot, skip unchanged goals), dirty-checked sidebars, and dirty-flagged throttled `placed_blocks.txt` saves (100 ticks).
 
 ---
 
 ## Commands
 
-### Hub & General Commands
+### General & Multi-Room
 
 | Command | Permission | Description |
 | --- | :---: | --- |
 | `/hub` / `/lobby` | Everyone | Return to the Lobby Hub |
-| `/hub help` | Everyone | Show Hub & general command help |
-| `/hub maps` | Everyone | List available Hub configs |
-| `/hub switch <id>` | **OP 4** | Hot-switch Lobby Hub |
-| `/hub rebuild` | **OP 4** | Wipe and rebuild the Lobby Hub, NPCs & showcase |
-| `/hub showcase` | **OP 4** | Refresh Player Showcase statues & leaderboards |
-| `/survival` | Everyone | Enter persistent Survival |
-| `/bedwars` | Everyone | Join the BedWars waiting room |
-| `/bw help` | Everyone | Show grouped BedWars command help |
-| `/bw join <red\|blue\|green\|yellow>` | Everyone | Pick a team (Chinese aliases supported) |
-| `/bw start` / `/bw leave` | Everyone | Start match / leave to Hub |
-| `/bw shop` / `/bw upgrade` | Everyone | Open Item Shop / Team Upgrades |
+| `/survival` / `/bedwars` | Everyone | Enter Survival / auto-match into BedWars |
+| `/bw room list` | Everyone | List all rooms and counts |
+| `/bw room create [map]` | Everyone | Create a new room (defaults to `default_map_id`) |
+| `/bw room join <id>` | Everyone | Join a specific room |
+| `/bw room close <id>` | **OP 4** | Close and clean up a dynamic room |
+| `/bw lang <auto\|zh\|en>` | Everyone | Set personal language preference |
+| `/bw bug` / `/bw feedback` | Everyone | Show author attribution, GitHub Issues link & diagnostics |
+| `/bw join <team>` / `/bw start` / `/bw leave` | Everyone | Select team / start / leave to Hub |
+| `/bw shop` / `/bw upgrade` | Everyone | Open Item Shop (incl. Potions) / Upgrades (incl. Blindness Trap) |
 | `/bw maps` / `/bw status` | Everyone | List maps / view runtime status |
 
-### BedWars Admin Commands
+### Admin Rules & Match Control (**OP 4** / Console)
 
-| Command | Permission | Description |
-| --- | :---: | --- |
-| `/bw teamsize <1-5>` | **OP 4** | Set target team size (fills shortfall with AI; alias `/bw bots`) |
-| `/bw ai <on\|off>` | **OP 4** | Toggle AI filling (off = pure PvP) |
-| `/bw fillteam <on\|off>` | **OP 4** | Toggle filling human teams with AI (alias `/bw aiteammates`) |
-| `/bw map <id>` | **OP 4** | Hot-switch built-in or custom map |
-| `/bw rebuildmap [id]` | **OP 4** | Wipe and re-import current or specified map |
-| `/bw voidy <-64-120>` | **OP 4** | Live-adjust active map void height (default `-31`, 96 below spawn) |
-| `/bw genrate [start step max]` | **OP 4** | Inspect or configure base generator scaling (minutes) |
-| `/bw forcestart` / `/bw restart` | **OP 4** | Force immediate start / reset & restart match |
-| `/bw reset` / `/bw forceend [team]` | **OP 4** | Reset arena / force-end (optional winner) |
-| `/bw tpall <hub\|arena\|wait>` | **OP 4** | Safely teleport all players without touching NPCs |
-| `/bw killbots` / `/bw breakbed <team>` | **OP 4** | Clear AI bots / force-break a team's bed |
-
-> All configuration commands and Team Selector AI toggles enforce **OP level 4** (server console is always permitted).
+| Command | Description |
+| --- | --- |
+| `/bw rule list [cat]` | List rules and effective values (`*` marks room overrides) |
+| `/bw rule <key> [val]` | Inspect or update global rule (persisted to `server_config.json`) |
+| `/bw rule room <key> <val>` / `/bw roomrule <key> <val>` | Override rule for current room only |
+| `/bw rule reset [key]` | Reset one or all rules to defaults |
+| `/bw map <id>` / `/bw rebuildmap [id]` | Hot-switch or rebuild current room map |
+| `/bw teamsize <0-5>` / `/bw ai <on\|off>` / `/bw fillteam <on\|off>` | Configure AI filling |
+| `/bw voidy <-64-120>` / `/bw genrate [start step max]` | Adjust void height / generator scaling |
+| `/bw forcestart` / `/bw restart` / `/bw reset` / `/bw forceend [team]` | Match lifecycle controls |
+| `/bw tpall <hub\|arena\|wait>` / `/bw killbots` / `/bw breakbed <team>` | Utility controls |
+| `/hub maps` / `/hub switch <id>` / `/hub rebuild` / `/hub showcase` | Lobby management |
 
 ---
 
 ## Build & Deploy
 
 Pinned target in [horizon-mod.toml](horizon-mod.toml):
-- Minecraft / Horizon: `26.4.1` (`0ee5716f88bfaa425dfff7755b64244b5e99f17d`)
+- Minecraft / Horizon: `26.4.1` (`b7fad5b4222906033b3a3621924169e9256b1eee` · `nightly-2026-12-31-b7fad5b`)
 - Mixins: `4b21053b491513f3991272cca1898e39889de06c`
 - Content API: `0.2`
 
 ```bash
 horizon-launcher native-lock .
-horizon-launcher native-build . --version nightly-2026-12-28-0ee5716 --server-output ./out --trust-native-code
+horizon-launcher native-build . --version nightly-2026-12-31-b7fad5b --server-output ./out --trust-native-code
 ```
 
-Deploy the exported server binaries to your standalone Horizon server directory. Vanilla Horizon `26.4.1` clients connect directly.
+Deploy the exported server directory to your Horizon server; vanilla Horizon `26.4.1` clients connect with no client mod required.
 
 ---
 
@@ -137,33 +134,33 @@ Deploy the exported server binaries to your standalone Horizon server directory.
 
 ```text
 horizon-bedwars/
-├── horizon-mod.toml          # Horizon mod manifest (v0.3.0)
-├── Cargo.toml / Cargo.lock   # Rust dependencies and lockfile
+├── horizon-mod.toml          # Horizon mod manifest (v0.4.0)
+├── Cargo.toml / Cargo.lock   # Rust dependencies & lockfile
 ├── LICENSE                   # MIT License
 ├── README.md / README.en.md  # Bilingual documentation (ZH / EN)
-├── hubs/
-│   └── default_hub/          # Reference default hub config & RLE (with Showcase Plaza)
+├── hubs/default_hub/         # Embedded default hub reference config & RLE
 ├── maps/
-│   ├── LICENSE               # MIT License for built-in original maps
-│   ├── autumn_garden_4x5/    # Autumn Chinese Garden (config.json + map.rle)
-│   ├── twin_castle_2x4/      # Medieval Twin Castle (config.json + map.rle)
-│   └── generator/            # Reproducible Python map generator
+│   ├── autumn_garden_4x5/    # Autumn Chinese Garden v3.1
+│   ├── shattered_glacier_4x5/# Shattered Glacier Archipelago v1.0 (no world/*.mca)
+│   ├── twin_castle_2x4/      # Medieval Twin Castle
+│   └── generator/            # Reproducible Python map generators
 └── src/
-    ├── lib.rs                # Hooks, chest locking, bot kill attribution, commands
-    ├── keys.rs               # Cached keys & SNBT equipment factory (dye/unbreakable/enchants)
-    ├── model.rs              # HubConfig, MapConfig, GenScaleConfig, state structs
-    ├── storage.rs            # Isolated Survival state & full leaderboard scan
-    ├── hub.rs                # Configurable hub importer, showcase, NPC drift guard
-    ├── builtin_hub.rs        # Embedded default hub module
-    ├── arena.rs              # Multi-map importer, chest resets, 3D collision cache
-    ├── builtin_maps.rs       # Embedded dual map module
-    ├── game.rs               # Match loop, time scaling, zero-gap Bridge Egg, Rescue Platform
-    ├── shop.rs               # Two-level hub menu, Netherite shop & enchantment upgrades
-    └── ai.rs                 # Team-size filling & role-based 3D A* AI
+    ├── lib.rs                # Hooks, Shift-place bed fix, multi-room tick, commands
+    ├── config.rs             # server_config.json, 58 rules, corrupt backup lock
+    ├── i18n.rs               # Auto locale (PlayerRef::locale) & ZH/EN strings
+    ├── commands.rs           # Brigadier custom argument types & Tab completion
+    ├── keys.rs               # Registry cache, SNBT gear & potion factory
+    ├── model.rs              # HubState / RoomState / SolidVoxelGrid / AstarScratch
+    ├── storage.rs            # Isolated Survival state & leaderboard scan
+    ├── hub.rs                # Configurable hub, showcase & single-snapshot NPC guard
+    ├── arena.rs              # Multi-map importer, fire sweep & bitset cache
+    ├── game.rs               # Multi-room loop, potions/traps/auto-bed/draw/scoreboard
+    ├── shop.rs               # Shop (incl. Potions), Upgrades (Blindness Trap), Room GUI
+    └── ai.rs                 # 3D DDA bed LOS, native APIs & virtual-economy AI
 ```
 
 ---
 
 ## License
 
-All code and built-in maps/hubs are licensed under the [MIT License](LICENSE) (see also [maps/LICENSE](maps/LICENSE)).
+All code and built-in original maps/hubs are licensed under the [MIT License](LICENSE) (map pack attributions in root `LICENSE` and [maps/LICENSE](maps/LICENSE)).

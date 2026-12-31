@@ -21,6 +21,8 @@ pub const BLOCK_NAMES: &[&str] = &[
     "minecraft:air",
     "minecraft:water",
     "minecraft:lava",
+    "minecraft:fire",
+    "minecraft:soul_fire",
     "minecraft:nether_portal",
     "minecraft:stone",
     "minecraft:smooth_stone",
@@ -113,7 +115,11 @@ pub const ITEM_NAMES: &[&str] = &[
     "minecraft:iron_ingot",
     "minecraft:paper",
     "minecraft:book",
+    "minecraft:writable_book",
     "minecraft:clock",
+    "minecraft:potion",
+    "minecraft:tripwire_hook",
+    "minecraft:emerald_block",
     "minecraft:gray_stained_glass_pane",
     "minecraft:black_stained_glass_pane",
     "minecraft:red_stained_glass_pane",
@@ -207,13 +213,19 @@ pub const EFFECT_NAMES: &[&str] = &[
     "minecraft:regeneration",
     "minecraft:speed",
     "minecraft:jump_boost",
+    "minecraft:strength",
     "minecraft:resistance",
+    "minecraft:blindness",
+    "minecraft:slowness",
 ];
 
 pub const TAG_BRIDGE_EGG: &str = "bw_bridge_egg";
 pub const TAG_RESCUE_PLATFORM: &str = "bw_rescue_platform";
 pub const TAG_RETURN_SCROLL: &str = "bw_return_scroll";
 pub const TAG_KB_STICK: &str = "bw_kb_stick";
+pub const TAG_POTION_SPEED: &str = "bw_potion_speed";
+pub const TAG_POTION_JUMP: &str = "bw_potion_jump";
+pub const TAG_POTION_STRENGTH: &str = "bw_potion_strength";
 
 pub fn register_all(registrar: &mut dyn Registrar) {
     let mut keys = Keys::default();
@@ -481,6 +493,36 @@ pub fn make_tagged_display_item(
     };
     if let Err(e) = stack.set_display(host, Some(&name), lore) {
         log::warn!("horizon_bedwars: set_display failed for tagged {id}: {e:?}");
+    }
+    Some(stack)
+}
+
+/// Builds a drinkable vanilla potion item with `minecraft:potion_contents` custom effect + `custom_data` tag
+/// so `living_entity_use_item_finish` can clear the empty glass bottle cleanly!
+pub fn make_potion_item(
+    host: &dyn ServerHost,
+    effect_id: &str,
+    duration_ticks: i32,
+    amplifier: i32,
+    rgb_color: i32,
+    custom_tag: &str,
+    name: Text,
+    lore: &[Text],
+) -> Option<ItemStack> {
+    if !is_safe_identifier(effect_id) || duration_ticks <= 0 || !(0..=255).contains(&amplifier) {
+        return None;
+    }
+    let esc_tag = snbt_escape(custom_tag);
+    let masked = rgb_color & 0x00FF_FFFF;
+    let snbt = format!(
+        "{{id:\"minecraft:potion\",count:1,components:{{\"minecraft:potion_contents\":{{custom_color:{masked},custom_effects:[{{id:\"{effect_id}\",amplifier:{amplifier}b,duration:{duration_ticks},show_particles:1b,show_icon:1b}}]}},\"minecraft:custom_data\":{{bw_item:\"{esc_tag}\"}}}}}}"
+    );
+    let Some(mut stack) = host.item_from_snbt(&snbt) else {
+        log::error!("horizon_bedwars: item_from_snbt failed for potion {snbt}");
+        return None;
+    };
+    if let Err(e) = stack.set_display(host, Some(&name), lore) {
+        log::warn!("horizon_bedwars: set_display failed for potion {effect_id}: {e:?}");
     }
     Some(stack)
 }

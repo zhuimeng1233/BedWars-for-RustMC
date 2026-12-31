@@ -2,7 +2,7 @@
 //! cached skin profile persistence, and BedWars stats/leaderboard summaries.
 use crate::keys;
 use crate::model::{
-    END, ModState, NETHER, OVERWORLD, PlayerRecord, PlayerZone, SavedSurvivalState, ShowcaseSummary,
+    END, HubState, NETHER, OVERWORLD, PlayerRecord, PlayerZone, SavedSurvivalState, ShowcaseSummary,
 };
 use mod_api::{
     BlockPos, ConfigEntryKind, ConfigFileError, ConfigPath, GameMode, GlobalPos, Identifier,
@@ -22,7 +22,7 @@ fn parse_uuid_from_filename(name: &str) -> Option<u128> {
     u128::from_str_radix(hex, 16).ok()
 }
 
-fn backup_corrupt_record(host: &dyn ServerHost, state: &mut ModState, uuid: u128, bytes: &[u8]) {
+fn backup_corrupt_record(host: &dyn ServerHost, state: &mut HubState, uuid: u128, bytes: &[u8]) {
     if !state.corrupt_backed_up.insert(uuid) {
         return;
     }
@@ -38,7 +38,7 @@ fn backup_corrupt_record(host: &dyn ServerHost, state: &mut ModState, uuid: u128
 
 pub fn load_player_record(
     host: &dyn ServerHost,
-    state: &mut ModState,
+    state: &mut HubState,
     uuid: u128,
     name: &str,
     cached_textures: Option<(String, Option<String>)>,
@@ -89,7 +89,7 @@ pub fn load_player_record(
     state.player_records.insert(uuid, record);
 }
 
-pub fn save_player_record(host: &dyn ServerHost, state: &ModState, uuid: u128) -> bool {
+pub fn save_player_record(host: &dyn ServerHost, state: &HubState, uuid: u128) -> bool {
     if state.corrupt_records.contains(&uuid) {
         log::warn!(
             "horizon_bedwars: refusing to overwrite corrupt/unreadable player record {uuid:032x}"
@@ -117,7 +117,7 @@ pub fn save_player_record(host: &dyn ServerHost, state: &ModState, uuid: u128) -
     }
 }
 
-pub fn update_showcase_summary(state: &mut ModState, uuid: u128, rec: &PlayerRecord) {
+pub fn update_showcase_summary(state: &mut HubState, uuid: u128, rec: &PlayerRecord) {
     let summary = ShowcaseSummary {
         uuid,
         name: rec.name.clone(),
@@ -186,7 +186,7 @@ fn reset_player_vitals_and_status(host: &mut dyn ServerHost, player: PlayerRef) 
 
 /// Clears inventory, armor, offhand, vitals, effects, and XP **WITHOUT touching the Ender Chest**.
 /// Used for in-match BedWars death & respawn so Ender Chest items persist during a match!
-pub fn clear_player_inventory_only(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef) {
+pub fn clear_player_inventory_only(host: &mut dyn ServerHost, state: &mut HubState, player: PlayerRef) {
     let uuid = player.uuid();
     host.close_menu(uuid);
     state.open_menus.remove(&uuid);
@@ -195,7 +195,7 @@ pub fn clear_player_inventory_only(host: &mut dyn ServerHost, state: &mut ModSta
 }
 
 /// Full player reset including Ender Chest (used ONLY on mode switch, match start, match end, and arena reset).
-pub fn clear_player_completely(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef) {
+pub fn clear_player_completely(host: &mut dyn ServerHost, state: &mut HubState, player: PlayerRef) {
     let uuid = player.uuid();
     host.close_menu(uuid);
     state.open_menus.remove(&uuid);
@@ -211,7 +211,7 @@ pub fn clear_player_completely(host: &mut dyn ServerHost, state: &mut ModState, 
 /// so Lobby/BedWars items never mix with Survival.
 pub fn snapshot_and_clear_survival(
     host: &mut dyn ServerHost,
-    state: &mut ModState,
+    state: &mut HubState,
     player: PlayerRef,
 ) -> bool {
     let uuid = player.uuid();
@@ -436,7 +436,7 @@ fn xp_needed_for_level(level: i32) -> i32 {
 }
 
 /// Restores a player back into Survival mode and their saved Survival state (or Overworld spawn if first time).
-pub fn restore_survival(host: &mut dyn ServerHost, state: &mut ModState, player: PlayerRef) -> bool {
+pub fn restore_survival(host: &mut dyn ServerHost, state: &mut HubState, player: PlayerRef) -> bool {
     let uuid = player.uuid();
     let saved_opt = state
         .player_records
@@ -604,7 +604,7 @@ pub fn restore_survival(host: &mut dyn ServerHost, state: &mut ModState, player:
 
 /// Loads lightweight Showcase leaderboard summaries keyed by **UUID** (immune to name changes / collisions).
 /// Scans disk once per server start (or when `cached_showcase_loaded` is false) and overlays live memory updates.
-pub fn load_showcase_summaries(host: &dyn ServerHost, state: &mut ModState) -> Vec<ShowcaseSummary> {
+pub fn load_showcase_summaries(host: &dyn ServerHost, state: &mut HubState) -> Vec<ShowcaseSummary> {
     if !state.cached_showcase_loaded {
         let mut by_uuid: HashMap<u128, ShowcaseSummary> = HashMap::new();
         let root = ConfigPath::root();
